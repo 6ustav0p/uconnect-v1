@@ -784,6 +784,7 @@ app.post("/api/chat", chatLimiter, async (req: Request, res: Response) => {
     const canUseChatResponseCache =
       history.length === 0 &&
       cacheKey.length > 14 &&
+      !isAdmissionScoreQuery(routedMessageWithAdmissionGroup, history) &&
       !isStudentProcedureQuery(routedMessageWithAdmissionGroup) &&
       !/\b(?:pensum|malla\s+curricular|materias|asignaturas|duraci[oó]n)\b/.test(
         normalizeText(routedMessageWithAdmissionGroup),

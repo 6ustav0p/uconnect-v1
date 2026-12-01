@@ -1,5 +1,8 @@
 const assert = require("node:assert/strict");
-const { buildAdmissionScoreContext } = require("../dist/services/gpt-agent.service");
+const {
+  buildAdmissionScoreContext,
+  buildAdmissionTargetScoreAnswer,
+} = require("../dist/services/gpt-agent.service");
 const { LocalDataService } = require("../dist/services/local-data.service");
 const {
   ADMISSION_PROGRAM_WEIGHTS,
@@ -65,6 +68,20 @@ assert.equal(
       timestamp: new Date(),
     },
   ]),
+  null,
+);
+
+const aquacultureTarget = buildAdmissionTargetScoreAnswer(
+  "¿Qué puntaje debo sacar para Acuicultura?",
+);
+assert.match(aquacultureTarget.response, /Acuicultura/i);
+assert.match(aquacultureTarget.response, /231\.1\s*[–-]\s*309\.85/);
+assert.match(aquacultureTarget.response, /referencia histórica/i);
+assert.match(aquacultureTarget.response, /simulador oficial/i);
+assert.equal(
+  buildAdmissionTargetScoreAnswer(
+    "Saqué 67 en lectura crítica y 70 en matemáticas para Acuicultura.",
+  ),
   null,
 );
 

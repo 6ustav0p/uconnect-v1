@@ -654,6 +654,104 @@ function formatAdmissionScoreContext(
 Usa estos datos como fuente de verdad para los parámetros de calcular_puntaje_ponderado. Si están completos, invoca la herramienta ahora. Si falta algo, pregunta únicamente por los datos indicados como faltantes; una respuesta numérica breve corresponde a la única área que se solicitó en el turno anterior.`;
 }
 
+export function buildAdmissionTargetScoreAnswer(
+  message: string,
+  history: ChatMessage[] = [],
+): GptQueryResult | null {
+  const normalizedMessage = normalizeAdmissionProgram(message);
+  const asksForTargetScore =
+    /\b(?:que|cual|cuanto)\b[\s\S]{0,50}\b(?:puntajes?|corte)\b/.test(
+      normalizedMessage,
+    ) ||
+    /\b(?:puntajes?|corte)\b[\s\S]{0,50}\b(?:debo|necesito|sacar|alcanzar)\b/.test(
+      normalizedMessage,
+    );
+  if (!asksForTargetScore) return null;
+
+  const latestAssistant = [...history]
+    .reverse()
+    .find((entry) => entry.role === "assistant");
+  const previousScoreFlow = history.some(
+    (entry) =>
+      entry.role === "user" &&
+      ADMISSION_SCORE_FLOW_SIGNAL.test(normalizeText(entry.content)),
+  );
+  if (
+    previousScoreFlow &&
+    latestAssistant &&
+    /ponderad|comparaci[oó]n|referencia|hist[oó]ric/.test(
+      normalizeText(latestAssistant.content),
+    )
+  ) {
+    return null;
+  }
+
+  const hasAreaScores =
+    Object.keys(
+      extractAdmissionScoresFromText(
+        message,
+        "2014-II_EN_ADELANTE",
+      ),
+    ).length > 0 ||
+    Object.keys(extractAdmissionScoresFromText(message, "2006-I_A_2014-I"))
+      .length > 0;
+  if (hasAreaScores || parseStandaloneScore(message) !== null) return null;
+
+  const program = findAdmissionProgram([
+    ...history
+      .filter((entry) => entry.role === "user")
+      .map((entry) => entry.content),
+    message,
+  ]);
+  if (!program) return null;
+
+  let references = ADMISSION_REFERENCE_SCORES.filter(
+    (reference) =>
+      normalizeAdmissionProgram(reference.program) ===
+      normalizeAdmissionProgram(program),
+  );
+  const normalizedQuery = normalizeAdmissionProgram(message);
+  const requestedCampus = [...new Set(
+    references
+      .map((reference) => reference.campus)
+      .filter((campus) =>
+        normalizedQuery.includes(normalizeAdmissionProgram(campus)),
+      ),
+  )];
+  const requestedShift = [...new Set(
+    references
+      .map((reference) => reference.shift)
+      .filter((shift) =>
+        normalizedQuery.includes(normalizeAdmissionProgram(shift)),
+      ),
+  )];
+  if (requestedCampus.length > 0) {
+    references = references.filter((reference) =>
+      requestedCampus.includes(reference.campus),
+    );
+  }
+  if (requestedShift.length > 0) {
+    references = references.filter((reference) =>
+      requestedShift.includes(reference.shift),
+    );
+  }
+
+  const response =
+    references.length > 0
+      ? `Para **${program}**, el rango histórico de puntaje ponderado registrado para 2026-1 (aplicable a 2027-1) es:\n${references
+          .map(
+            (reference) =>
+              `- **${reference.campus}, jornada ${reference.shift}:** ${reference.minimum}–${reference.maximum}.`,
+          )
+          .join("\n")}\n\nEs una referencia histórica, no un puntaje mínimo garantizado para la próxima convocatoria. Puedes revisar los [puntajes históricos](${config.admision.puntajesReferenciaUrl}) o calcular tu ponderado con el [simulador oficial](${config.admision.simuladorUrl}).`
+      : `No encontré un puntaje histórico verificable para **${program}**, así que no voy a inventar una cifra. Puedes comprobarlo en el [simulador oficial](${config.admision.simuladorUrl}).`;
+
+  return {
+    response,
+    documents: [{ id: "local", filename: "admission-scoring.ts", score: 1 }],
+  };
+}
+
 function getMatchingAdmissionPrograms(
   requestedProgram: string | null,
 ): typeof ADMISSION_PROGRAM_WEIGHTS {
@@ -1783,6 +1881,12 @@ Tu objetivo es ayudar a estudiantes con información verificable de los document
           history,
         );
         if (studyInterestResponse) return studyInterestResponse;
+
+        const admissionTargetScoreAnswer = buildAdmissionTargetScoreAnswer(
+          message,
+          history,
+        );
+        if (admissionTargetScoreAnswer) return admissionTargetScoreAnswer;
 
         const previousUserMessage = [...history]
           .reverse()
