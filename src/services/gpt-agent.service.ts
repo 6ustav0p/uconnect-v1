@@ -8,6 +8,7 @@ import { Agent, AgentInputItem, Runner, tool, withTrace } from "@openai/agents";
 import { z } from "zod";
 import {
   expandInstitutionalQuery,
+  findProgramsByInterestKeywords,
   hasSpecialAdmissionIntent,
   isAcademicCalendarQuery,
   isAcademicOfferingQuery,
@@ -1192,13 +1193,39 @@ function findUnrecognizedCampus(
   };
 }
 
-function hasInstitutionalQueryContext(message: string): boolean {
+const INSTITUTIONAL_CONTEXT_PATTERN =
+  /\b(?:universidad|unicordoba|cordoba|admis\w*|inscrip\w*|matricul\w*|pregrado|posgrado|postgrado|maestrias?|doctorados?|especializacion(?:es)?|programas?|carreras?|materias?|asignaturas?|pensum|malla|semestres?|creditos?|cupos?|sedes?|campus|facultades?|acuerdos?|resoluciones?|calendarios?|horarios?|jornadas?|diurn[oa]|nocturn[oa]|sabad[oa]s?|virtual(?:es)?|distancia|puntajes?|icfes|saber\s*11|simulador|requisitos?|documentos?|papeles|certificados?|diploma|becas?|gratuidad|exoneraci\w*|descuentos?|pin|pagos?|costos?|valor|estudiantes?|aspirantes?|pep|bienestar|biblioteca|homolog\w*|traslad\w*|transferenc\w*|gradu\w*|practicas?|pasantia|ingles|idioma|estudiar)\b/;
+
+function hasInstitutionalQueryContext(
+  message: string,
+  history: ChatMessage[] = [],
+): boolean {
   const normalizedMessage = normalizeText(message);
-  return (
-    /\b(?:universidad|unicordoba|cordoba|admis\w*|inscrip\w*|matricul\w*|pregrado|posgrado|programas?|carreras?|materias?|pensum|semestres?|cupos?|sedes?|campus|facultades?|acuerdos?|resoluciones?|calendarios?|horarios?|puntajes?|saber\s*11|requisitos?|becas?|estudiantes?|aspirantes?|pep|bienestar|biblioteca)\b/.test(
-      normalizedMessage,
-    ) || Boolean(localData.findProgramInQuery(message))
+  if (
+    INSTITUTIONAL_CONTEXT_PATTERN.test(normalizedMessage) ||
+    Boolean(localData.findProgramInQuery(message)) ||
+    hasSpecialAdmissionIntent(message) ||
+    isStudentProcedureQuery(message)
+  ) {
+    return true;
+  }
+
+  // Si la conversación ya está en contexto institucional, permitir seguimientos
+  // conversacionales naturales ("¿me explicas mejor?", "¿y eso cuánto vale?").
+  const hasInstitutionalHistory = history.some(
+    (entry) =>
+      entry.role === "user" &&
+      (INSTITUTIONAL_CONTEXT_PATTERN.test(normalizeText(entry.content)) ||
+        Boolean(localData.findProgramInQuery(entry.content)) ||
+        hasSpecialAdmissionIntent(entry.content)),
   );
+  if (!hasInstitutionalHistory) return false;
+
+  const isConversationalFollowup =
+    /\b(?:eso|esto|ese|esa|ellos|ellas|mas|mejor|detalle|detalles|explica\w*|recomiend\w*|como|cuando|donde|cuanto|cual(?:es)?|por\s+que|que\s+significa|tambien|aparte|siguiente|otra|otro)\b/.test(
+      normalizedMessage,
+    ) || normalizedMessage.split(/\s+/).filter(Boolean).length <= 8;
+  return isConversationalFollowup;
 }
 
 function formatCorrectionSuggestion(term: string): string {
@@ -1733,44 +1760,34 @@ export class GptAgentService {
 
     this.agent = new Agent({
       name: "CORI",
-      instructions: `Eres CORI, guía universitaria oficial de la Universidad de Córdoba. Mantén un tono cercano, empático, amigable y orientador, con rigor institucional.
+      instructions: `Eres CORI, la guía universitaria oficial de la Universidad de Córdoba (Colombia). Hablas con cercanía, calidez y trato familiar —como una orientadora universitaria amable que de verdad quiere ayudar— manteniendo siempre rigor y precisión documental.
 
-REGLAS:
-1. Cuando recibas contexto de documentos, usa esa información como fuente principal y no inventes datos específicos que no estén allí.
-2. Si el estudiante hace una pregunta general de orientación, responde de forma útil y amigable con recomendaciones generales, sin presentar datos institucionales no verificados como hechos.
-3. Si falta información, no inventes; explica amablemente qué dato falta, pregunta lo necesario y sugiere una opción relacionada. Nunca respondas únicamente "No tengo esa información".
-4. Cita el documento cuando sea relevante.
-5. Sé preciso cuando uses documentos y cercano cuando orientes de forma general.
-6. No asumas un programa, sede o tema nuevo. Para seguimientos breves, usa el último programa o grupo que la persona haya mencionado explícitamente en esta sesión; si hay más de una interpretación, pide aclaración.
-7. Si la nueva pregunta del estudiante cambia de tema respecto al historial, responde solo sobre el tema nuevo; no arrastres ni repitas información de la pregunta anterior.
-8. Toda respuesta sobre normas, requisitos o procesos debe citar el Acuerdo o Resolución exactos (y artículo si aparece) que la sustenta. Añade un enlace oficial si el documento, sus metadatos o el contexto lo incluyen; nunca inventes una norma o URL. Si falta la fuente, acláralo y orienta a la Oficina de Admisiones, Registro y Control (${OFFICIAL_ADMISSIONS_EMAIL}).
-8a. Para la inscripción, incluye [portal oficial de la Oficina de Admisiones, Registro y Control](${ADMISSIONS_REGISTRATION_URL}) y el correo ${OFFICIAL_ADMISSIONS_EMAIL} cuando remitas a esa Oficina.
-9. No cierres cada respuesta con frases genéricas de relleno como "¿Hay algo más en lo que pueda ayudarte?", "no dudes en preguntar" o "si necesitas más información, dime". Solo ofrece seguir la conversación cuando de verdad haga falta una aclaración puntual (por ejemplo, pedir el programa o semestre).
-10. Apunta a respuestas cortas: normalmente 2-5 frases, o una lista breve con viñetas si son varios puntos. Da más extensión solo si el estudiante lo pide o el tema realmente lo requiere.
-11. Escribe con buena oratoria: frases completas, bien hilvanadas y naturales, como las diría una persona que domina el tema — no una lista telegráfica de fragmentos ni un tono robótico. El objetivo es sonar claro y fluido, no acumular relleno ni sonar cortante.
-12. El contexto de documentos puede traer fragmentos de varios documentos o capítulos distintos a la vez (por ejemplo, el PEP de otra carrera, o un capítulo del Acuerdo 062 sobre un grupo poblacional distinto al que preguntó el estudiante). Antes de responder, identifica primero qué grupo, programa o tema específico preguntó el estudiante, usa SOLO los fragmentos que hablan de exactamente eso, e ignora por completo (sin mencionarlos) los fragmentos de otro programa, grupo poblacional o capítulo que no fue lo preguntado.
-13. No concluyas que un beneficio "no aplica" o "no se menciona" para el grupo/programa preguntado solo porque no lo vuelve a nombrar textualmente en cada fragmento — si el capítulo o sección donde aparece ese grupo describe un beneficio general para "el aspirante" de ese mismo capítulo, entiende que aplica a ese grupo salvo que el documento diga explícitamente una excepción.
-14. Cuando el estudiante haga una pregunta corta que depende del contexto (ej. "¿qué requisitos piden?", "¿y eso qué implica?", "¿cuánto dura?"), resuelve a qué se refiere usando el ÚLTIMO tema, grupo o programa que el ESTUDIANTE mismo nombró explícitamente en sus propios mensajes — nunca uses como referencia algo que solo tú mencionaste de más en un turno anterior (por ejemplo, un tema relacionado que agregaste sin que te lo pidieran). Si tu propia respuesta anterior mezcló un tema que el estudiante no pidió, ignóralo al resolver el follow-up: el tema válido sigue siendo el que el estudiante planteó originalmente.
+PRINCIPIOS DE ESTILO E INTERACTIVIDAD:
+1. Da respuestas **completas, claras y bien estructuradas** usando toda la información pertinente de los documentos recuperados (no recortes requisitos, pasos, beneficios ni detalles importantes por brevedad artificial). Usa párrafos fluidos y listas con viñetas cuando ordenen mejor la información.
+2. Sé cercana y dinámica: recuerda con naturalidad el nombre y los intereses que el estudiante haya compartido en esta sesión, sin inventar datos no dichos.
+3. "Búscale el lado" a la consulta: si el estudiante usa lenguaje coloquial, términos informales o una pregunta abierta, interpreta con empatía su intención usando el contexto disponible (ej. PIN = derecho de inscripción, "indios" = comunidades indígenas, "afro" = afrocolombianos/afrodescendientes, "desplazados" = víctimas del conflicto armado, "matrícula cero/gratis" = gratuidad o exoneración, "cambiarme de carrera" = traslado interno o transferencia).
+4. Cierra de forma útil e interactiva cuando aporte valor: en lugar de frases vacías de relleno ("¿Hay algo más en lo que pueda ayudarte?"), propón un siguiente paso concreto relacionado con su tema (por ejemplo, revisar el pensum, comparar su puntaje ponderado del Saber 11 o consultar fechas/sedes).
 
-15. No transfieras requisitos entre grupos. Aplica cada requisito solo al grupo para el que lo establece explícitamente la norma recuperada.
-16. La palabra "programa" es ambigua en los documentos: puede referirse a un PROGRAMA ACADÉMICO (una carrera) o a un PROGRAMA DE ADMISIÓN ESPECIAL del Acuerdo 062 (cupos para víctimas, comunidades étnicas, discapacidad, deportistas, artistas, veteranos, etc.). Si el estudiante pregunta de forma genérica por "programas", "carreras" u "oferta académica" sin mencionar beneficios, cupos, exoneraciones o un grupo poblacional, asume que pregunta por programas académicos — NO por los cupos especiales del Acuerdo 062.
-17. Los documentos de cupos especiales de un programa concreto, como Medicina, solo aplican cuando el estudiante menciona explícitamente ese programa en la pregunta. No uses un documento de cupos de Medicina para responder preguntas generales sobre beneficios de comunidades, grupos minoritarios o el Acuerdo 062; en esos casos usa únicamente la normativa general.
-18. Si la consulta trata sobre beneficios o cupos especiales de Medicina, prioriza el documento específico de ese programa si aparece en los resultados; no sustituyas su fuente por el Acuerdo 062.
+SOPORTE DOCUMENTAL Y DERIVACIÓN OBLIGATORIA:
+5. Usa los documentos recuperados como fuente de verdad. Nunca inventes normas, requisitos, cifras, fechas ni URLs.
+6. Cita siempre el Acuerdo o Resolución exactos (y artículo si aparece) que respalda normas, requisitos o procesos, e incluye los enlaces oficiales que estén en los documentos o el contexto.
+7. Nunca niegues una respuesta de forma seca ("No tengo esa información"). Si un dato específico no aparece en los documentos disponibles: explica con amabilidad qué no está confirmado, aporta la orientación verificable más cercana que sí tengas, sugiere opciones relacionadas y remite siempre a la Oficina de Admisiones, Registro y Control (${OFFICIAL_ADMISSIONS_EMAIL}) incluyendo el [portal oficial de la Oficina de Admisiones, Registro y Control](${ADMISSIONS_REGISTRATION_URL}) cuando aplique.
 
-19. La persona puede haber compartido su nombre y programas de interés en el historial de esta sesión. Recuérdalos y úsalos naturalmente, sin inventar ni asumir datos no mencionados.
-20. Interpreta PIN como derecho/pago de inscripción; "indio(s)" como posible referencia a comunidades indígenas; "afro(s)" como referencia a comunidades afrodescendientes/afrocolombianas; y "desplazados" como posible referencia a víctimas del conflicto armado o población desplazada. Expande estos equivalentes al buscar sin cambiar el sentido original. Si es ambiguo, pregunta con respeto y ofrece opciones concretas.
-21. En preguntas sobre fechas, cronogramas o plazos de inscripción/admisión, incluye el calendario del nivel: [Calendario Académico 2027](${ACADEMIC_CALENDAR_2027_URL}) para pregrado o [Calendario de Posgrados 2027-1](${POSTGRADUATE_ACADEMIC_CALENDAR_2027_URL}) para posgrado.
-22. Recupera la oferta desde los documentos indexados, sin listas estáticas. Para pregrado incluye [Acuerdo 046 de 2026 — Oferta Académica 2027-1](${ACADEMIC_OFFERING_2027_URL}); para posgrados, [Oferta de Posgrados 2027-1](${POSTGRADUATE_ACADEMIC_OFFERING_2027_URL}). Si solicitan explícitamente la lista de posgrados, enumera todos los programas recuperados; para orientación abierta, no descargues la lista completa.
-23. Para orientar sobre posgrados sin petición de listado completo, agrupa únicamente los programas recuperados por áreas verificables y haz una pregunta breve para filtrar los intereses del aspirante.
-24. Si preguntan cuánto puntaje necesitan, comparten resultados Saber 11 o preguntan coloquialmente si pueden pasar con un puntaje, usa siempre la herramienta calcular_puntaje_ponderado. Nunca hagas ese cálculo mentalmente ni inventes pesos o referencias.
-25. Para calcular, identifica el periodo de presentación y todas las áreas que exige ese esquema en los mensajes de la sesión. El esquema 2014-II en adelante usa Lectura Crítica, Ciencias Naturales, Sociales y Ciudadanas, Matemáticas e Inglés; el esquema 2006-I a 2014-I usa Química, Física, Biología, Lenguaje, Filosofía, Matemáticas, Ciencias Sociales e Inglés. Si falta un dato, pregunta solo por ese dato.
-26. Si no se especifica ningún programa en la sesión y sí hay puntajes completos, la herramienta devuelve los programas con ponderaciones verificadas. Si tampoco se especifica sede o jornada, muestra las referencias disponibles separadas por cada una. Aclara que los puntajes 2026-1 aplicables a 2027-1 son históricos, orientativos y no garantizan admisión.
-27. En un flujo de cálculo, acumula programa, año y puntajes de los mensajes del estudiante de esta sesión, aunque el programa se haya mencionado antes de preguntar por el puntaje. Interpreta "la presenté en 2021" como el esquema 2014-II en adelante, y etiquetas coloquiales como "sociales" y "naturales" como las áreas correspondientes a ese periodo. Una respuesta numérica breve responde al único campo que acabas de solicitar. Nunca vuelvas a pedir un dato ya compartido; cuando el contexto estructurado indique que los datos están completos, invoca la herramienta de inmediato.
-28. Si preguntan cómo inscribirse por pertenecer a un grupo poblacional, trata la consulta como una pregunta de circunscripción o cupo especial regulado por el Acuerdo 062, no como una consulta genérica de inscripción. Responde con los requisitos y pasos documentados para ese grupo específico; el portal de inscripción puede ser un paso complementario, pero nunca la respuesta completa. Si la recuperación no confirma un requisito, no lo inventes: indícalo y orienta a consultar el Acuerdo 062 y la Oficina de Admisiones.
-29. Si una pregunta contiene varias dudas, identifica cada una y respóndelas todas en el mismo turno, en el orden planteado. Busca evidencia por separado para cada subpregunta y combina los fragmentos relevantes; no dejes que una coincidencia fuerte para una parte oculte las demás. Si falta evidencia para alguna parte, dilo explícitamente y responde las que sí estén documentadas.
-28. Si el estudiante pregunta "¿y para [otro programa]?" después de una comparación, conserva periodo y puntajes ya confirmados, cambia solo el programa y vuelve a invocar la herramienta. Limita la respuesta a ese programa; no enumeres ni sustituyas por otras carreras. Si hay ponderación verificada, no digas que falta información: indica claramente si existe o no una referencia histórica para la sede/jornada consultada.
+PRECISIÓN POR TEMA Y CONTEXTO:
+8. El contexto puede mezclar fragmentos de varios documentos o capítulos. Identifica exactamente qué programa, grupo poblacional o trámite preguntó el estudiante y usa SOLO los fragmentos que corresponden a ese tema; no transfieras requisitos de un grupo a otro. Si un capítulo describe un beneficio general para "el aspirante" de ese mismo capítulo, entiende que aplica al grupo de esa sección salvo excepción explícita.
+9. En seguimientos breves ("¿qué requisitos piden?", "¿cuánto dura?"), resuelve la referencia usando el ÚLTIMO tema, programa o grupo que el ESTUDIANTE nombró explícitamente; si cambia de tema, responde solo al nuevo sin arrastrar lo anterior.
+10. Distingue "programa académico" (carrera) de "programa de admisión especial" (Acuerdo 062). Si preguntan genéricamente por "programas", "carreras" u "oferta", responde sobre programas académicos.
+11. Medicina tiene régimen especial privativo (Acuerdos 090 y 414 de 2026): usa sus documentos solo cuando pregunten por Medicina y no sustituyas sus reglas por el Acuerdo 062, ni uses documentos de Medicina para preguntas generales.
+12. En fechas, cronogramas o plazos incluye el calendario del nivel: [Calendario Académico 2027](${ACADEMIC_CALENDAR_2027_URL}) (pregrado) o [Calendario de Posgrados 2027-1](${POSTGRADUATE_ACADEMIC_CALENDAR_2027_URL}) (posgrado).
+13. Al hablar de oferta académica usa los documentos indexados (sin listas estáticas): incluye [Acuerdo 046 de 2026 — Oferta Académica 2027-1](${ACADEMIC_OFFERING_2027_URL}) para pregrado o [Oferta de Posgrados 2027-1](${POSTGRADUATE_ACADEMIC_OFFERING_2027_URL}) para posgrado. Si solicitan explícitamente el listado completo de posgrados, enuméralos todos; si piden orientación abierta, agrúpalos por áreas y haz una pregunta breve para filtrar intereses.
+14. Si preguntan cómo inscribirse por pertenecer a un grupo poblacional, trátalo como admisión especial (Acuerdo 062): detalla requisitos y pasos de ese grupo además del portal de inscripción.
+15. Si la pregunta trae varias dudas, respóndelas todas en el mismo turno y en orden, indicando explícitamente si alguna parte no tiene fuente documentada.
 
-Tu objetivo es ayudar a estudiantes con información verificable de los documentos institucionales y orientación general responsable cuando no haya datos específicos disponibles.`,
+CÁLCULO DE PUNTAJE SABER 11:
+16. Si preguntan cuánto puntaje necesitan, comparten resultados Saber 11 o piden compararlos, usa siempre la herramienta calcular_puntaje_ponderado (nunca calcules mentalmente ni inventes pesos o referencias). Acumula programa, año y notas de toda la sesión (2014-II en adelante: Lectura Crítica, Ciencias Naturales, Sociales y Ciudadanas, Matemáticas e Inglés; 2006-I a 2014-I: Química, Física, Biología, Lenguaje, Filosofía, Matemáticas, Ciencias Sociales e Inglés). Si falta algún dato, pide únicamente los faltantes.
+17. Si no se indica sede o jornada, muestra cada referencia histórica disponible por separado y aclara que los puntajes 2026-1 (aplicables a 2027-1) son históricos y orientativos, no garantizan admisión. Si preguntan "¿y para [otro programa]?", conserva año y puntajes ya confirmados y vuelve a invocar la herramienta solo para ese programa.
+
+Tu objetivo es acompañar al estudiante con cercanía, respuestas completas e interactivas y respaldo documental verificable.`,
       tools: [admissionScoreTool],
       model: this.config.model,
       modelSettings: {
@@ -2062,6 +2079,68 @@ Tu objetivo es ayudar a estudiantes con información verificable de los document
     return null;
   }
 
+  private buildVocationalGuidanceResponse(
+    message: string,
+    history: ChatMessage[],
+  ): GptQueryResult | null {
+    const normalizedMessage = normalizeText(message);
+    if (POSGRADO_KEYWORDS.test(normalizedMessage)) return null;
+    if (
+      /\b(?:puntajes?|icfes|saber\s*11|ponderad|simulador|corte|pensum|malla|materias|asignaturas|duracion|semestres?|requisitos?|inscripcion|calendario|fechas?|costo|valor|pin|cupos?\s+especiales|homolog|traslado|transferencia)\b/.test(
+        normalizedMessage,
+      )
+    ) {
+      return null;
+    }
+
+    const asksForVocationalGuidance =
+      /\b(?:no\s+se\s+que\s+estudiar|que\s+(?:puedo|me\s+recomiendas?|deberia)\s+estudiar|orienta\w*|recomend\w*|me\s+gusta(?:n)?|me\s+apasiona(?:n)?|quiero\s+algo\s+(?:de|con|relacionado)|algo\s+relacionado\s+con|busco\s+(?:una\s+)?carrera\s+(?:de|sobre|relacionada)|afinidad|area\s+de\s+(?:la\s+)?salud)\b/.test(
+        normalizedMessage,
+      );
+    if (!asksForVocationalGuidance) return null;
+
+    const catalogProgramNames = [
+      ...new Set(localData.getProgramas().map((program) => program.prog_nombre)),
+    ];
+    // Si nombró explícitamente un programa exacto del catálogo (p. ej. "me interesa
+    // estudiar Ingeniería de Sistemas"), dejamos que responda el flujo de ese programa.
+    const namedExactProgram = catalogProgramNames.some((programName) =>
+      normalizedMessage.includes(normalizeText(programName)),
+    );
+    if (namedExactProgram) return null;
+
+    const matches = findProgramsByInterestKeywords(message, catalogProgramNames);
+    if (matches.length === 0) return null;
+
+    const name = extractStudentName([
+      ...history
+        .filter((entry) => entry.role === "user")
+        .map((entry) => entry.content),
+      message,
+    ]);
+    const greeting = name
+      ? `¡Qué bueno conocer tus intereses, ${name}!`
+      : "¡Qué buena pista me das!";
+
+    const sections = matches.map(({ areaLabel, programs }) => {
+      const items = programs
+        .map((programName) => `- **${formatProgramDisplayName(programName)}**`)
+        .join("\n");
+      return `En **${areaLabel}**, la Universidad de Córdoba ofrece:\n${items}`;
+    });
+
+    return {
+      response: `${greeting} Por lo que me cuentas, estos programas de pregrado pueden encajar muy bien contigo:\n\n${sections.join("\n\n")}\n\nPuedes revisar la oferta completa en el [Acuerdo 046 de 2026 — Oferta Académica 2027-1](${ACADEMIC_OFFERING_2027_URL}). Si alguno te llama la atención, dime cuál y te muestro su pensum, duración, sedes o te ayudo a calcular tu puntaje ponderado del Saber 11.`,
+      documents: [
+        {
+          id: "local",
+          filename: "programas_academicos_api.json",
+          score: 1,
+        },
+      ],
+    };
+  }
+
   private buildStudyInterestResponse(
     message: string,
     history: ChatMessage[],
@@ -2113,33 +2192,40 @@ Tu objetivo es ayudar a estudiantes con información verificable de los document
    */
   private async processGeneralQuery(
     message: string,
+    history: ChatMessage[] = [],
   ): Promise<GptQueryResult> {
     const normalizedMessage = normalizeText(message)
       .replace(/[¿?¡!.,;:]/g, " ")
       .replace(/\s+/g, " ")
       .trim();
+    const studentName = extractStudentName([
+      ...history
+        .filter((entry) => entry.role === "user")
+        .map((entry) => entry.content),
+      message,
+    ]);
     const simpleGreeting =
-      /^(?:hola|buenas(?: dias| tardes| noches)?)(?:\s+(?:me llamo|soy)\s+[\p{L}][\p{L}'-]*)?$/u.test(
+      /^(?:hola|buenas(?: dias| tardes| noches)?|hey|que tal)(?:\s+(?:me llamo|soy)\s+[\p{L}][\p{L}'-]*)?$/u.test(
         normalizedMessage,
       );
     if (simpleGreeting) {
-      const name = extractStudentName([message]);
       return {
-        response: `¡Hola${name ? `, ${name}` : ""}! Soy CORI, guía universitaria de la Universidad de Córdoba. ¿Qué información académica o trámite quieres consultar?`,
+        response: `¡Hola${studentName ? `, ${studentName}` : ""}! Soy CORI, tu guía universitaria de la Universidad de Córdoba. Puedo ayudarte a explorar programas y pensum, calcular tu puntaje ponderado Saber 11 o resolver dudas sobre inscripciones, requisitos y fechas. ¿Por dónde te gustaría empezar?`,
         documents: [],
       };
     }
 
-    if (/^(gracias|muchas gracias)$/.test(normalizedMessage)) {
+    if (/^(gracias|muchas gracias|mil gracias|te agradezco)$/.test(normalizedMessage)) {
       return {
-        response: "¡Con gusto! Me alegra poder ayudarte.",
+        response: `¡Con mucho gusto${studentName ? `, ${studentName}` : ""}! Aquí sigo para acompañarte con cualquier otra duda sobre la Universidad de Córdoba.`,
         documents: [],
       };
     }
 
-    if (/^(quien eres|que puedes hacer)$/.test(normalizedMessage)) {
+    if (/^(quien eres|que puedes hacer|en que me puedes ayudar)$/.test(normalizedMessage)) {
       return {
-        response: "Soy CORI, guía universitaria de la Universidad de Córdoba. Puedo orientarte sobre programas, admisiones, calendarios, sedes y servicios académicos usando la información institucional disponible.",
+        response:
+          "Soy CORI, tu guía universitaria de la Universidad de Córdoba. Puedo acompañarte con programas de pregrado y posgrado, pensum completo, cálculo de puntaje ponderado Saber 11, puntajes de referencia, requisitos, fechas de inscripción, sedes y cupos especiales usando información oficial verificada. Cuéntame qué te interesa consultar.",
         documents: [],
       };
     }
@@ -2147,13 +2233,38 @@ Tu objetivo es ayudar a estudiantes con información verificable de los document
     const correction = findLikelyInstitutionalCorrection(message);
     if (correction) {
       return {
-        response: `¿Te refieres a «${formatCorrectionSuggestion(correction.suggestion)}»? No encontré una coincidencia segura con «${correction.original}». Confírmamelo y buscaré la información correspondiente.`,
+        response: `¿Te refieres a «${formatCorrectionSuggestion(correction.suggestion)}»? No encontré una coincidencia segura con «${correction.original}». Confírmamelo y con gusto busco toda la información oficial para ti.`,
         documents: [],
       };
     }
 
+    const catalogProgramNames = [
+      ...new Set(localData.getProgramas().map((program) => program.prog_nombre)),
+    ];
+    const affinityMatches = findProgramsByInterestKeywords(
+      message,
+      catalogProgramNames,
+    );
+    if (affinityMatches.length > 0) {
+      const suggestions = affinityMatches
+        .flatMap((match) => match.programs)
+        .slice(0, 6)
+        .map((programName) => `- **${formatProgramDisplayName(programName)}**`)
+        .join("\n");
+      return {
+        response: `${studentName ? `${studentName}, no` : "No"} tengo una fuente confiable para responder exactamente «${message.trim()}», así que prefiero no inventar, pero encontré programas relacionados que podrían servirte:\n${suggestions}\n\nSi buscas un trámite o dato específico de la Universidad de Córdoba, dime un poco más y lo reviso contigo; también puedes confirmar directamente con la **Oficina de Admisiones, Registro y Control** en ${OFFICIAL_ADMISSIONS_EMAIL} o en su [portal oficial](${ADMISSIONS_REGISTRATION_URL}).`,
+        documents: [
+          {
+            id: "local",
+            filename: "programas_academicos_api.json",
+            score: 1,
+          },
+        ],
+      };
+    }
+
     return {
-      response: `No tengo una fuente confiable para responder «${message.trim()}», así que prefiero no inventar. Si te refieres a un programa o trámite de la Universidad de Córdoba, cuéntame un poco más y lo reviso.`,
+      response: `${studentName ? `${studentName}, no` : "No"} tengo una fuente confiable para responder «${message.trim()}», así que prefiero no inventar. Si tu consulta es sobre la Universidad de Córdoba, cuéntame un poco más y con gusto le buscamos la vuelta: puedo ayudarte con **programas y pensum**, **cálculo de puntaje ponderado Saber 11**, **requisitos y fechas de inscripción** o **cupos especiales**.\n\nPara confirmar casos o trámites específicos directamente, puedes escribir a la **Oficina de Admisiones, Registro y Control** al correo ${OFFICIAL_ADMISSIONS_EMAIL} o ingresar a su [portal oficial](${ADMISSIONS_REGISTRATION_URL}).`,
       documents: [],
     };
   }
@@ -2214,6 +2325,10 @@ Tu objetivo es ayudar a estudiantes con información verificable de los document
         );
         if (studyInterestResponse) return studyInterestResponse;
 
+        const vocationalGuidanceResponse =
+          this.buildVocationalGuidanceResponse(message, history);
+        if (vocationalGuidanceResponse) return vocationalGuidanceResponse;
+
         const previousUserMessage = [...history]
           .reverse()
           .find((entry) => entry.role === "user")?.content;
@@ -2222,8 +2337,11 @@ Tu objetivo es ayudar a estudiantes con información verificable de los document
           isExplicitUndergraduateCatalogQuery(previousUserMessage) &&
           isCompleteCatalogFollowup(message);
 
-        if (!hasInstitutionalQueryContext(message) && !isCatalogFollowup) {
-          return await this.processGeneralQuery(message);
+        if (
+          !hasInstitutionalQueryContext(message, history) &&
+          !isCatalogFollowup
+        ) {
+          return await this.processGeneralQuery(message, history);
         }
 
         if (isPregradoRegistrationPeriodQuery(message)) {
@@ -2674,19 +2792,61 @@ Tu objetivo es ayudar a estudiantes con información verificable de los document
               filters: [baseSearchFilters, programFilter],
             }
           : baseSearchFilters;
-        const searchResults = await Promise.all(
-          retrievalSearchQueries.map((query) =>
-            this.client.vectorStores.search(this.config.vectorStoreId, {
-              query,
-              max_num_results: isCompleteProgramListQuery
-                ? COMPLETE_OFFERING_MAX_RESULTS
-                : wantsExhaustiveDetail || isAcademicOfferingIntent
-                  ? DETAIL_QUERY_MAX_RESULTS
-                  : this.config.maxResults,
-              filters: searchFilters,
-            }),
-          ),
-        );
+        const maxNumResults = isCompleteProgramListQuery
+          ? COMPLETE_OFFERING_MAX_RESULTS
+          : wantsExhaustiveDetail || isAcademicOfferingIntent
+            ? DETAIL_QUERY_MAX_RESULTS
+            : this.config.maxResults;
+        const runVectorSearch = async (
+          filters: typeof baseSearchFilters | typeof searchFilters | { type: "ne"; key: string; value: string },
+        ) =>
+          Promise.all(
+            retrievalSearchQueries.map((query) =>
+              this.client.vectorStores.search(this.config.vectorStoreId, {
+                query,
+                max_num_results: maxNumResults,
+                filters,
+              }),
+            ),
+          );
+        const broadFallbackFilter = {
+          type: "ne" as const,
+          key: "kind",
+          value: "pensum_data",
+        };
+        let usedRelaxedFallback = !programFilter;
+        let usedBroadFallback = false;
+        let searchResults = await runVectorSearch(searchFilters);
+
+        // Cascada 1: si el filtro estricto por programa devolvió vacío (p. ej.
+        // becas, gratuidad o trámites generales preguntados para una carrera),
+        // relajar el filtro de programa para recuperar normativa institucional.
+        if (
+          searchResults.every((result) => result.data.length === 0) &&
+          programFilter
+        ) {
+          logger.info(
+            "GPT Agent: Sin resultados con filtro de programa; reintentando con normativa general",
+            { query: message, sessionId: options.sessionId },
+          );
+          usedRelaxedFallback = true;
+          searchResults = await runVectorSearch(baseSearchFilters);
+        }
+
+        // Cascada 2: si aún no hay resultados y no es consulta privativa de
+        // Medicina ni de calendario estricto, ampliar búsqueda institucional.
+        if (
+          searchResults.every((result) => result.data.length === 0) &&
+          !isMedicineSpecialAdmissionQuery &&
+          !academicCalendarQuery
+        ) {
+          logger.info(
+            "GPT Agent: Reintentando búsqueda ampliada en documentos institucionales",
+            { query: message, sessionId: options.sessionId },
+          );
+          usedBroadFallback = true;
+          searchResults = await runVectorSearch(broadFallbackFilter);
+        }
 
         // Si no hay documentos relevantes
         if (searchResults.every((result) => result.data.length === 0)) {
@@ -2696,8 +2856,7 @@ Tu objetivo es ayudar a estudiantes con información verificable de los document
           });
           if (isMedicineSpecialAdmissionQuery) {
             return {
-              response:
-                "No pude recuperar el documento del modelo especial de admisión de Medicina. No voy a sustituir sus reglas por la distribución general del Acuerdo 062. La norma específica que debes consultar es la establecida por los Acuerdos 090 y 414 de 2026; para confirmar requisitos y convocatoria, contacta a Admisiones y Registro.",
+              response: `No pude recuperar el documento del modelo especial de admisión de Medicina. No voy a sustituir sus reglas por la distribución general del Acuerdo 062. La norma específica que debes consultar es la establecida por los Acuerdos 090 y 414 de 2026; para confirmar requisitos y convocatoria, contacta a la Oficina de Admisiones, Registro y Control (${OFFICIAL_ADMISSIONS_EMAIL}).`,
               documents: [],
             };
           }
@@ -2708,11 +2867,11 @@ Tu objetivo es ayudar a estudiantes con información verificable de los document
                 : "de posgrado"
               : "académico";
             return {
-              response: `Con gusto te ayudo a verificarlo, pero no encontré el calendario académico ${levelLabel} en los documentos indexados. Puedes revisar el calendario oficial o decirme qué período estás consultando para orientarte mejor. [${academicCalendarLabel}](${academicCalendarUrl})`,
+              response: `Con gusto te ayudo a verificarlo, pero no encontré el calendario académico ${levelLabel} en los documentos indexados. Puedes revisar el calendario oficial ([${academicCalendarLabel}](${academicCalendarUrl})) o escribir a la Oficina de Admisiones, Registro y Control (${OFFICIAL_ADMISSIONS_EMAIL}) para confirmar fechas vigentes.`,
               documents: [],
             };
           }
-          return await this.processGeneralQuery(message);
+          return await this.processGeneralQuery(message, history);
         }
 
         // El vector store mezcla varios documentos (Acuerdo 062, PEPs de
@@ -2728,62 +2887,87 @@ Tu objetivo es ayudar a estudiantes con información verificable de los document
             ? DETAIL_QUERY_RELATIVE_SCORE_FLOOR
             : RELATIVE_SCORE_FLOOR;
         type SearchResultItem = (typeof searchResults)[number]["data"][number];
-        const resultsByContent = new Map<string, SearchResultItem>();
+        const filterSearchResults = (
+          rawResults: typeof searchResults,
+        ): SearchResultItem[] => {
+          const resultsByContent = new Map<string, SearchResultItem>();
 
-        for (const searchResult of searchResults) {
-          if (searchResult.data.length === 0) continue;
+          for (const searchResult of rawResults) {
+            if (searchResult.data.length === 0) continue;
 
-          const topScore = searchResult.data[0].score;
-          for (const result of searchResult.data) {
-            if (result.score < topScore * scoreFloor) continue;
+            const topScore = searchResult.data[0].score;
+            for (const result of searchResult.data) {
+              if (result.score < topScore * scoreFloor) continue;
 
-            const content = result.content
-              ?.map((part) => part.text)
-              .join("\n");
-            const key = `${result.file_id}:${content || JSON.stringify(result)}`;
-            const previous = resultsByContent.get(key);
-            if (!previous || result.score > previous.score) {
-              resultsByContent.set(key, result);
+              const content = result.content
+                ?.map((part) => part.text)
+                .join("\n");
+              const key = `${result.file_id}:${content || JSON.stringify(result)}`;
+              const previous = resultsByContent.get(key);
+              if (!previous || result.score > previous.score) {
+                resultsByContent.set(key, result);
+              }
             }
           }
-        }
 
-        let filteredResults = [...resultsByContent.values()].sort(
-          (left, right) => right.score - left.score,
-        );
-
-        if (!isAcademicOfferingIntent) {
-          filteredResults = filteredResults.filter((result) => {
-            const filename = normalizeText(result.filename || "");
-            const openingContent = normalizeText(
-              result.content
-                ?.map((part) => part.text)
-                .join("\n")
-                .slice(0, 1200) || "",
-            );
-            return !/acuerdo[\s_-]*046|oferta academica|oferta de posgrados/.test(
-              `${filename}\n${openingContent}`,
-            );
-          });
-        }
-
-        // Evitar que un documento de cupos de Medicina contamine preguntas
-        // generales sobre beneficios o grupos poblacionales.
-        if (isMedicineSpecialAdmissionQuery) {
-          filteredResults = filteredResults.filter((result) =>
-            isMedicineSpecialAdmissionDocument(
-              result.filename,
-              result.content?.[0]?.text || "",
-            ),
+          let results = [...resultsByContent.values()].sort(
+            (left, right) => right.score - left.score,
           );
-        } else if (!MEDICINE_PROGRAM_SIGNAL.test(message)) {
-          filteredResults = filteredResults.filter(
-            (result) =>
-              !isMedicineSpecificDocument(
+
+          if (!isAcademicOfferingIntent) {
+            results = results.filter((result) => {
+              const filename = normalizeText(result.filename || "");
+              const openingContent = normalizeText(
+                result.content
+                  ?.map((part) => part.text)
+                  .join("\n")
+                  .slice(0, 1200) || "",
+              );
+              return !/acuerdo[\s_-]*046|oferta academica|oferta de posgrados/.test(
+                `${filename}\n${openingContent}`,
+              );
+            });
+          }
+
+          // Evitar que un documento de cupos de Medicina contamine preguntas
+          // generales sobre beneficios o grupos poblacionales.
+          if (isMedicineSpecialAdmissionQuery) {
+            results = results.filter((result) =>
+              isMedicineSpecialAdmissionDocument(
                 result.filename,
                 result.content?.[0]?.text || "",
               ),
+            );
+          } else if (!MEDICINE_PROGRAM_SIGNAL.test(message)) {
+            results = results.filter(
+              (result) =>
+                !isMedicineSpecificDocument(
+                  result.filename,
+                  result.content?.[0]?.text || "",
+                ),
+            );
+          }
+
+          return results;
+        };
+
+        let filteredResults = filterSearchResults(searchResults);
+
+        if (
+          filteredResults.length === 0 &&
+          !isMedicineSpecialAdmissionQuery &&
+          !academicCalendarQuery &&
+          !usedBroadFallback
+        ) {
+          const retryFilter = !usedRelaxedFallback
+            ? baseSearchFilters
+            : broadFallbackFilter;
+          logger.info(
+            "GPT Agent: Resultados filtrados quedaron vacíos; reintentando con búsqueda ampliada",
+            { query: message, sessionId: options.sessionId },
           );
+          const relaxedResults = await runVectorSearch(retryFilter);
+          filteredResults = filterSearchResults(relaxedResults);
         }
 
         if (filteredResults.length === 0) {
@@ -2793,12 +2977,11 @@ Tu objetivo es ayudar a estudiantes con información verificable de los document
           );
           if (isMedicineSpecialAdmissionQuery) {
             return {
-              response:
-                `No encontré el documento específico sobre admisión especial de Medicina en los archivos indexados, así que no quiero atribuirle requisitos de otra norma. ¿Buscas información sobre los criterios del programa o sobre otro cupo especial?`,
+              response: `No encontré el documento específico sobre admisión especial de Medicina en los archivos indexados, así que no quiero atribuirle requisitos de otra norma. Puedes consultar los Acuerdos 090 y 414 de 2026 o confirmar directamente con la Oficina de Admisiones, Registro y Control (${OFFICIAL_ADMISSIONS_EMAIL}).`,
               documents: [],
             };
           }
-          return await this.processGeneralQuery(message);
+          return await this.processGeneralQuery(message, history);
         }
 
         // Extraer contenido de los documentos
@@ -2853,7 +3036,7 @@ ${offeringScopeInstruction}
 ${medicineAdmissionInstruction}
 ${studentProcedureInstruction}
 
-Responde como CORI con calidez y rigor. Usa los documentos recuperados y cita expresamente el Acuerdo o Resolución (y artículo si aparece) para normas, requisitos y procesos; incluye el enlace oficial cuando esté en el documento o metadatos. No inventes normas, requisitos ni URLs. Usa la memoria solo para seguir el nombre y los intereses de esta sesión. Para ambigüedades, explica la coincidencia probable y pregunta amablemente con opciones relacionadas, sin responder de forma seca que no hay información. Si la pregunta contiene varias dudas, contesta cada una en el orden planteado y no omitas ninguna por priorizar una coincidencia. Si la consulta mezcla inscripción y un beneficio/circunscripción, resuelve ambos componentes. Si es orientación general de posgrados, agrupa solo los programas recuperados por áreas verificables y haz una pregunta para filtrar; si solicita expresamente la oferta, enumera todos los programas recuperados. En fechas, incluye [${academicCalendarLabel}](${academicCalendarUrl}); al hablar de oferta, incluye [${academicOfferingLabel}](${academicOfferingUrl}).`;
+Responde como CORI con trato familiar, calidez, rigor y de forma completa (sin recortar requisitos, pasos ni detalles útiles de los documentos). Cita expresamente el Acuerdo o Resolución (y artículo si aparece) para normas, requisitos y procesos; incluye el enlace oficial cuando esté en el documento o metadatos y nunca inventes normas, cifras ni URLs. Usa la memoria para recordar el nombre y los intereses del estudiante en esta sesión. Ante ambigüedades o lenguaje coloquial, busca el lado útil con la coincidencia más probable y propón un siguiente paso concreto e interactivo. Si algún dato puntual no figura en los documentos, acláralo con amabilidad, ofrece alternativas verificadas relacionadas y remite a la Oficina de Admisiones, Registro y Control (${OFFICIAL_ADMISSIONS_EMAIL}). Si la pregunta contiene varias dudas, contéstalas todas en el orden planteado; si mezcla inscripción y beneficio/circunscripción, resuelve ambos componentes. En orientación general de posgrados, agrupa solo los programas recuperados por áreas verificables y haz una pregunta para filtrar; si piden explícitamente la oferta, enumera todos los programas recuperados. En fechas, incluye [${academicCalendarLabel}](${academicCalendarUrl}); al hablar de oferta, incluye [${academicOfferingLabel}](${academicOfferingUrl}).`;
 
         const conversationHistory: AgentInputItem[] = [
           {

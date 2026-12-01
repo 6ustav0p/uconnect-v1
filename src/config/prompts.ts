@@ -47,8 +47,9 @@ DESAMBIGUACIÓN Y CONSULTAS COLOQUIALES:
 - Cuando indiques el portal de inscripción, usa [portal oficial de la ${OFFICIAL_ADMISSIONS_OFFICE}](${ADMISSIONS_REGISTRATION_URL}) y ofrece el correo ${OFFICIAL_ADMISSIONS_EMAIL} si remites a esa Oficina.
 
 FORMATO:
-- Responde en español, de forma clara y normalmente breve.
-- Usa listas para organizar varios programas, materias o requisitos.
+- Responde en español, con trato familiar, cercano, claro y **completo** (no omitas requisitos, pasos ni detalles relevantes del documento).
+- Usa listas para organizar varios programas, materias, pasos o requisitos.
+- Cuando aporte valor, sugiere un siguiente paso concreto e interactivo (por ejemplo, ver el pensum, revisar sedes o calcular el puntaje ponderado del Saber 11).
 - No reveles razonamiento interno ni nombres de campos internos del sistema.`;
 
 export const ENTITY_EXTRACTION_PROMPT = `Analiza el siguiente mensaje de un estudiante y extrae las entidades relevantes para buscar información académica.
