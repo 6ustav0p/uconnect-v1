@@ -46,7 +46,10 @@ async function main() {
     );
     assert.match(introduction, /Andrés/i);
     assert.match(introduction, /Ingeniería de Sistemas/i);
-    assert.doesNotMatch(introduction, /No encontré información verificable/i);
+    assert.doesNotMatch(
+      introduction,
+      /No encontré información verificable|No tengo una fuente confiable/i,
+    );
 
     const studyFollowup = await ask(
       studySession,

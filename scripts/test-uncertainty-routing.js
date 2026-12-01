@@ -17,7 +17,7 @@ const CASES = [
   },
   {
     question: "¿Cuántos metros mide el edificio de Saturno?",
-    expected: /no encontré información verificable/i,
+    expected: /no encontré información verificable|no tengo una fuente confiable/i,
   },
 ];
 

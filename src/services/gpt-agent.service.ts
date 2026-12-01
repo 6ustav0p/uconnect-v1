@@ -310,82 +310,118 @@ function getAdmissionPeriod(texts: string[]): {
   period: AdmissionPeriod | null;
   examYear: number | null;
   periodNeedsClarification: boolean;
+  lastPeriodChangeIndex: number;
 } {
   let result: AdmissionPeriod | null = null;
   let examYear: number | null = null;
   let periodNeedsClarification = false;
+  let lastPeriodChangeIndex = 0;
 
-  for (const text of texts) {
-    const normalized = normalizeText(text);
+  texts.forEach((text, index) => {
+    const normalized = normalizeText(text).replace(/[¿?¡!.,;:]+/g, " ").trim();
+    const updatePeriod = (nextPeriod: AdmissionPeriod | null, year: number | null, needsClarification: boolean) => {
+      if (nextPeriod && result && nextPeriod !== result) {
+        lastPeriodChangeIndex = index;
+      }
+      result = nextPeriod;
+      if (year !== null) examYear = year;
+      periodNeedsClarification = needsClarification;
+    };
+
     if (
       /2006\s*[-/]?\s*i\s*(?:a|hasta|-)\s*2014\s*[-/]?\s*i/.test(normalized) ||
       /\b2014\s*[-/]?\s*i\b/.test(normalized)
     ) {
-      result = "2006-I_A_2014-I";
-      examYear = 2014;
-      periodNeedsClarification = false;
-      continue;
+      updatePeriod("2006-I_A_2014-I", 2014, false);
+      return;
     }
 
     if (
       /\b2014\s*[-/]?\s*ii\b/.test(normalized) ||
       /\bdesde\s+2014\b/.test(normalized)
     ) {
-      result = "2014-II_EN_ADELANTE";
-      examYear = 2014;
-      periodNeedsClarification = false;
-      continue;
+      updatePeriod("2014-II_EN_ADELANTE", 2014, false);
+      return;
+    }
+
+    if (periodNeedsClarification) {
+      if (
+        /^(?:fue\s+)?(?:en\s+(?:el\s+)?)?(?:periodo\s+)?(?:ii|2|segundo(?:\s+periodo)?)$/.test(
+          normalized,
+        )
+      ) {
+        updatePeriod("2014-II_EN_ADELANTE", 2014, false);
+        return;
+      }
+      if (
+        /^(?:fue\s+)?(?:en\s+(?:el\s+)?)?(?:periodo\s+)?(?:i|1|primero?|primer\s+periodo)$/.test(
+          normalized,
+        )
+      ) {
+        updatePeriod("2006-I_A_2014-I", 2014, false);
+        return;
+      }
     }
 
     const years = normalized.match(/\b(?:200[6-9]|201\d|202\d)\b/g) || [];
     for (const value of years) {
       const year = Number(value);
-      examYear = year;
       if (year < 2014) {
-        result = "2006-I_A_2014-I";
-        periodNeedsClarification = false;
+        updatePeriod("2006-I_A_2014-I", year, false);
       } else if (year > 2014) {
-        result = "2014-II_EN_ADELANTE";
-        periodNeedsClarification = false;
+        updatePeriod("2014-II_EN_ADELANTE", year, false);
       } else {
-        result = null;
-        periodNeedsClarification = true;
+        updatePeriod(null, year, true);
       }
     }
-  }
+  });
 
-  return { period: result, examYear, periodNeedsClarification };
+  return {
+    period: result,
+    examYear,
+    periodNeedsClarification,
+    lastPeriodChangeIndex,
+  };
 }
 
 function extractAdmissionScoresFromText(
   text: string,
   period: AdmissionPeriod,
 ): Record<string, number> {
-  const normalized = normalizeAdmissionProgram(text);
+  const normalized = text
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
   const scorePattern = "((?:100|\\d{1,2})(?:[.,]\\d+)?)";
-  const areaDefinitions = getAdmissionAreaAliases(period).sort(
-    (left, right) =>
-      Math.max(...right.aliases.map((alias) => alias.length)) -
-      Math.max(...left.aliases.map((alias) => alias.length)),
-  );
+  const areaDefinitions = getAdmissionAreaAliases(period)
+    .map(({ area, aliases }) => ({
+      area,
+      aliases: [...aliases].sort((left, right) => right.length - left.length),
+    }))
+    .sort(
+      (left, right) =>
+        Math.max(...right.aliases.map((alias) => alias.length)) -
+        Math.max(...left.aliases.map((alias) => alias.length)),
+    );
   const scores: Record<string, number> = {};
 
   for (const { area, aliases } of areaDefinitions) {
     let matchedScore: number | undefined;
+
     for (const alias of aliases) {
-      const escapedAlias = alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(
-        /\s+/g,
-        "\\s+",
-      );
-      const scoreBeforeArea = new RegExp(
-        `\\b${scorePattern}\\s*(?:puntos?\\s*)?(?:(?:en|de|para)\\s+)?(?:(?:el|la)\\s+)?(?:area\\s+(?:de\\s+)?)?${escapedAlias}\\b`,
+      const escapedAlias = alias
+        .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+        .replace(/\s+/g, "\\s+");
+      const scoreBeforeAreaWithPrep = new RegExp(
+        `(?<!\\d)${scorePattern}(?!\\d)[ \\t]*(?:puntos?[ \\t]*)?(?:en|de|para)[ \\t]+(?:(?:el|la)[ \\t]+)?(?:area[ \\t]+(?:de[ \\t]+)?)?${escapedAlias}\\b`,
         "g",
       );
-      const match = scoreBeforeArea.exec(normalized);
-      if (match) {
+      let match: RegExpExecArray | null;
+      while ((match = scoreBeforeAreaWithPrep.exec(normalized)) !== null) {
         const score = Number(match[1].replace(",", "."));
         if (score >= 0 && score <= 100) matchedScore = score;
       }
+      if (matchedScore !== undefined) break;
     }
 
     if (matchedScore === undefined) {
@@ -394,17 +430,33 @@ function extractAdmissionScoresFromText(
           .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
           .replace(/\s+/g, "\\s+");
         const areaBeforeScore = new RegExp(
-          `\\b${escapedAlias}\\s*(?::|=|es|fue)?\\s*${scorePattern}\\b`,
+          `\\b${escapedAlias}\\b[ \\t]*(?::|=|-|–|es|fue|con|de)?[ \\t]*(?<!\\d)${scorePattern}(?!\\d)(?:[ \\t]*puntos?)?`,
           "g",
         );
-        const match = areaBeforeScore.exec(normalized);
-        if (!match) continue;
-
-        const score = Number(match[1].replace(",", "."));
-        if (score >= 0 && score <= 100) {
-          matchedScore = score;
-          break;
+        let match: RegExpExecArray | null;
+        while ((match = areaBeforeScore.exec(normalized)) !== null) {
+          const score = Number(match[1].replace(",", "."));
+          if (score >= 0 && score <= 100) matchedScore = score;
         }
+        if (matchedScore !== undefined) break;
+      }
+    }
+
+    if (matchedScore === undefined) {
+      for (const alias of aliases) {
+        const escapedAlias = alias
+          .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+          .replace(/\s+/g, "\\s+");
+        const bareScoreBeforeArea = new RegExp(
+          `(?:^|[,;:\\n.]|\\b(?:y|saque|obtuve|tengo|con)\\b)[ \\t]*(?<!\\d)${scorePattern}(?!\\d)[ \\t]+(?:puntos?[ \\t]+)?${escapedAlias}\\b`,
+          "g",
+        );
+        let match: RegExpExecArray | null;
+        while ((match = bareScoreBeforeArea.exec(normalized)) !== null) {
+          const score = Number(match[1].replace(",", "."));
+          if (score >= 0 && score <= 100) matchedScore = score;
+        }
+        if (matchedScore !== undefined) break;
       }
     }
 
@@ -427,7 +479,7 @@ function getAdmissionAreasMentioned(
 }
 
 function parseStandaloneScore(message: string): number | null {
-  const normalized = normalizeText(message);
+  const normalized = normalizeText(message).replace(/[¿?¡!]+/g, "").trim();
   const match = normalized.match(
     /^(?:(?:y|ok|si)\s+)?(?:(?:saque|obtuve|tengo|me dio)\s+)?(\d{1,3}(?:[.,]\d+)?)\s*(?:puntos?)?$/,
   );
@@ -438,9 +490,6 @@ function parseStandaloneScore(message: string): number | null {
 }
 
 function findAdmissionProgram(texts: string[]): string | null {
-  const normalizedTexts = texts.map(
-    (text) => ` ${normalizeAdmissionProgram(text)} `,
-  );
   const weightedProgramNames = new Set(
     ADMISSION_PROGRAM_WEIGHTS.flatMap((program) => [
       program.name,
@@ -463,7 +512,17 @@ function findAdmissionProgram(texts: string[]): string | null {
       normalizeAdmissionProgram(left.name).length,
   );
 
-  for (const text of normalizedTexts.reverse()) {
+  for (const rawText of [...texts].reverse()) {
+    const text = ` ${normalizeAdmissionProgram(rawText)} `;
+    const modernScores = extractAdmissionScoresFromText(
+      rawText,
+      "2014-II_EN_ADELANTE",
+    );
+    const legacyScores = extractAdmissionScoresFromText(
+      rawText,
+      "2006-I_A_2014-I",
+    );
+
     for (const program of programs) {
       const names = [program.name, ...program.aliases];
       const matchedName = names.find((name) =>
@@ -472,18 +531,16 @@ function findAdmissionProgram(texts: string[]): string | null {
       if (!matchedName) continue;
 
       const normalizedProgram = normalizeAdmissionProgram(matchedName);
+      const areaKey = normalizedProgram.replace(/\s+/g, "_");
       const areaScoreProvided =
-        extractAdmissionScoresFromText(
-          text,
-          "2014-II_EN_ADELANTE",
-        )[normalizedProgram.replace(/\s+/g, "_")] !== undefined ||
-        extractAdmissionScoresFromText(text, "2006-I_A_2014-I")[
-          normalizedProgram.replace(/\s+/g, "_")
-        ] !== undefined;
-      const explicitlyNamedAsProgram =
-        /\b(?:programa|carrera|estudiar|ingresar|entrar|pasar|admitir|admitido)\b/.test(
-          text,
-        );
+        modernScores[areaKey] !== undefined ||
+        legacyScores[areaKey] !== undefined;
+      const escapedProgram = normalizedProgram
+        .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+        .replace(/\s+/g, "\\s+");
+      const explicitlyNamedAsProgram = new RegExp(
+        `\\b(?:programa|carrera|estudiar|ingresar|entrar|pasar|aspirar|aplicar|admitir|admitido|para)\\s+(?:de\\s+|en\\s+|a\\s+)?${escapedProgram}\\b|\\b${escapedProgram}\\s+(?:como\\s+)?(?:programa|carrera)\\b`,
+      ).test(text);
       if (areaScoreProvided && !explicitlyNamedAsProgram) continue;
 
       return program.name;
@@ -496,10 +553,58 @@ function findAdmissionProgram(texts: string[]): string | null {
 function assistantRequestsAdmissionData(text: string): boolean {
   const normalized = normalizeText(text);
   return (
-    /puntaj|icfes|saber|areas|pruebas|periodo|ano/.test(normalized) &&
-    /necesito|comparte|indica|por favor|falta|confirma|presentaste|que ano|cuales/.test(
+    /puntaj|icfes|saber|areas|pruebas|periodo|ano|pondera|examen|2014/.test(
+      normalized,
+    ) &&
+    /necesito|comparte|indica|por favor|falta|confirma|presentaste|que ano|cuales|enviame|dime/.test(
       normalized,
     )
+  );
+}
+
+function isAdmissionYearOrPeriodReply(normalizedMessage: string): boolean {
+  const cleaned = normalizedMessage
+    .replace(/[¿?¡!.,;:]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const yearReply =
+    /\b20(?:0[6-9]|1\d|2\d)\b/.test(cleaned) &&
+    /\b(?:presente|hice|rendi|prueba|examen|periodo|ano)\b/.test(cleaned) &&
+    !/\b(?:posgrados?|postgrados?|oferta|convocatoria|calendario|inscripcion(?:es)?)\b/.test(
+      cleaned,
+    );
+  const standaloneYearReply =
+    /^(?:(?:la|lo)\s+)?(?:(?:presente|hice|rendi|fue)\s+)?(?:en\s+(?:el\s+)?)?20(?:0[6-9]|1\d|2\d)(?:[-\s]*(?:i|ii))?$/.test(
+      cleaned,
+    );
+  const standalonePeriodReply =
+    /^(?:fue\s+)?(?:en\s+(?:el\s+)?)?(?:periodo\s+)?(?:i|ii|1|2|primero?|primer\s+periodo|segundo(?:\s+periodo)?)$/.test(
+      cleaned,
+    );
+  return yearReply || standaloneYearReply || standalonePeriodReply;
+}
+
+function isAdmissionScoreMessageRelevant(
+  message: string,
+  previousAssistant?: ChatMessage,
+): boolean {
+  const normalizedMessage = normalizeAdmissionProgram(message);
+  const hasAreaScores =
+    Object.keys(extractAdmissionScoresFromText(message, "2014-II_EN_ADELANTE"))
+      .length > 0 ||
+    Object.keys(extractAdmissionScoresFromText(message, "2006-I_A_2014-I"))
+      .length > 0;
+  if (
+    ADMISSION_SCORE_FLOW_SIGNAL.test(normalizedMessage) ||
+    hasAreaScores
+  ) {
+    return true;
+  }
+  return Boolean(
+    previousAssistant &&
+      assistantRequestsAdmissionData(previousAssistant.content) &&
+      (parseStandaloneScore(message) !== null ||
+        isAdmissionYearOrPeriodReply(normalizedMessage)),
   );
 }
 
@@ -515,18 +620,20 @@ export function buildAdmissionScoreContext(
     ...extractAdmissionScoresFromText(message, "2014-II_EN_ADELANTE"),
     ...extractAdmissionScoresFromText(message, "2006-I_A_2014-I"),
   };
-  const yearReply =
-    /\b20(?:0[6-9]|1\d|2\d)\b/.test(normalizedMessage) &&
-    /\b(?:presente|hice|rendi|prueba|examen|periodo|ano)\b/.test(
-      normalizedMessage,
-    );
-  const standaloneYearReply =
-    /^20(?:0[6-9]|1\d|2\d)(?:[-\s]*(?:i|ii))?$/.test(normalizedMessage);
   const currentProgram = findAdmissionProgram([message]);
+  const hasKnownCampusInMessage = ADMISSION_REFERENCE_SCORES.some((reference) =>
+    normalizedMessage.includes(normalizeAdmissionProgram(reference.campus)),
+  );
   const hasPreviousScoreFlow = history.some(
     (entry) =>
       entry.role === "user" &&
-      ADMISSION_SCORE_FLOW_SIGNAL.test(normalizeText(entry.content)),
+      (ADMISSION_SCORE_FLOW_SIGNAL.test(normalizeText(entry.content)) ||
+        Object.keys(
+          extractAdmissionScoresFromText(entry.content, "2014-II_EN_ADELANTE"),
+        ).length > 0 ||
+        Object.keys(
+          extractAdmissionScoresFromText(entry.content, "2006-I_A_2014-I"),
+        ).length > 0),
   );
   const assistantShowsScoreComparison = Boolean(
     latestAssistant &&
@@ -534,16 +641,25 @@ export function buildAdmissionScoreContext(
         normalizeText(latestAssistant.content),
       ),
   );
+  const asksOtherTopic =
+    /\b(?:pensum|malla|materias|asignaturas|duracion|semestres?|requisitos?|inscripcion|calendario|fechas?|costo|valor|pin|cupos?\s+especiales|homolog|traslado|transferencia)\b/.test(
+      normalizedMessage,
+    );
   const isProgramComparisonFollowup =
-    Boolean(currentProgram) &&
-    /^(?:y\s+)?para\s+.+$/.test(normalizedMessage) &&
+    !asksOtherTopic &&
     hasPreviousScoreFlow &&
-    assistantShowsScoreComparison;
+    assistantShowsScoreComparison &&
+    ((Boolean(currentProgram) &&
+      (/^(?:y\s+)?(?:para|en|con)\s+.+$/.test(normalizedMessage) ||
+        /\b(?:alcanza|sirve|pasar|ingresar|entrar|comparar|compara|opcion|opciones|aplicar|aspirar|puntaje|ponderad)\b/.test(
+          normalizedMessage,
+        ))) ||
+      (hasKnownCampusInMessage &&
+        /^(?:y\s+)?(?:en|para)\s+.+$/.test(normalizedMessage)));
   const isPendingScoreReply =
     Boolean(latestAssistant && assistantRequestsAdmissionData(latestAssistant.content)) &&
     (parseStandaloneScore(message) !== null ||
-      yearReply ||
-      standaloneYearReply ||
+      isAdmissionYearOrPeriodReply(normalizedMessage) ||
       Object.keys(currentAreaScores).length > 0);
   const hasCurrentScoreSignal =
     ADMISSION_SCORE_FLOW_SIGNAL.test(normalizedMessage) ||
@@ -560,32 +676,28 @@ export function buildAdmissionScoreContext(
     ...history,
     { role: "user" as const, content: message, timestamp: new Date() },
   ];
-  let flowStart = -1;
-
-  conversation.forEach((entry, index) => {
-    if (
-      entry.role === "user" &&
-      ADMISSION_SCORE_FLOW_SIGNAL.test(normalizeText(entry.content))
-    ) {
-      flowStart = index;
+  const scoreFlowUserMessages: string[] = [];
+  let lastAssistantSeen: ChatMessage | undefined;
+  for (const entry of conversation) {
+    if (entry.role === "assistant") {
+      lastAssistantSeen = entry;
+      continue;
     }
-  });
-
-  if (flowStart < 0) flowStart = conversation.length - 1;
-
-  const activeConversation = conversation.slice(flowStart);
-  const userMessages = activeConversation
-    .filter((entry) => entry.role === "user")
-    .map((entry) => entry.content);
+    if (isAdmissionScoreMessageRelevant(entry.content, lastAssistantSeen)) {
+      scoreFlowUserMessages.push(entry.content);
+    }
+  }
+  const userMessages =
+    scoreFlowUserMessages.length > 0 ? scoreFlowUserMessages : [message];
   const allUserMessages = conversation
     .filter((entry) => entry.role === "user")
     .map((entry) => entry.content);
-  const { period, examYear, periodNeedsClarification } =
+  const { period, examYear, periodNeedsClarification, lastPeriodChangeIndex } =
     getAdmissionPeriod(userMessages);
   const scorePeriod = period || "2014-II_EN_ADELANTE";
   const scores: Record<string, number> = {};
 
-  for (const userMessage of userMessages) {
+  for (const userMessage of userMessages.slice(lastPeriodChangeIndex)) {
     Object.assign(
       scores,
       extractAdmissionScoresFromText(userMessage, scorePeriod),
@@ -659,14 +771,27 @@ export function buildAdmissionTargetScoreAnswer(
   history: ChatMessage[] = [],
 ): GptQueryResult | null {
   const normalizedMessage = normalizeAdmissionProgram(message);
-  const asksForTargetScore =
-    /\b(?:que|cual|cuanto)\b[\s\S]{0,50}\b(?:puntajes?|corte)\b/.test(
-      normalizedMessage,
-    ) ||
-    /\b(?:puntajes?|corte)\b[\s\S]{0,50}\b(?:debo|necesito|sacar|alcanzar)\b/.test(
+  const asksToCalculateOwnScore =
+    /\b(?:calcular|calculo|comparar|compara|mi\s+puntaje|mi\s+ponderado)\b/.test(
       normalizedMessage,
     );
-  if (!asksForTargetScore) return null;
+  const asksForReferenceLinks =
+    !asksToCalculateOwnScore &&
+    /\b(?:donde|enlace|link|url|ver|consultar|acceder|muestrame|dame)\b[\s\S]{0,40}\b(?:simulador|puntajes?\s+(?:de\s+)?referencia|puntajes?\s+historicos?)\b/.test(
+      normalizedMessage,
+    );
+  const asksForTargetScore =
+    !asksToCalculateOwnScore &&
+    (/\b(?:que|cual|cuanto)\b[\s\S]{0,50}\b(?:puntajes?|corte)\b/.test(
+      normalizedMessage,
+    ) ||
+      /\b(?:puntajes?|corte)\b[\s\S]{0,50}\b(?:debo|necesito|sacar|alcanzar)\b/.test(
+        normalizedMessage,
+      ) ||
+      /\b(?:puntajes?\s+(?:de\s+)?(?:referencia|corte|minimo|maximo|historicos?)|nota\s+de\s+corte|corte\s+(?:de\s+)?(?:admision|ingreso))\b/.test(
+        normalizedMessage,
+      ));
+  if (!asksForTargetScore && !asksForReferenceLinks) return null;
 
   const latestAssistant = [...history]
     .reverse()
@@ -674,7 +799,13 @@ export function buildAdmissionTargetScoreAnswer(
   const previousScoreFlow = history.some(
     (entry) =>
       entry.role === "user" &&
-      ADMISSION_SCORE_FLOW_SIGNAL.test(normalizeText(entry.content)),
+      (ADMISSION_SCORE_FLOW_SIGNAL.test(normalizeText(entry.content)) ||
+        Object.keys(
+          extractAdmissionScoresFromText(entry.content, "2014-II_EN_ADELANTE"),
+        ).length > 0 ||
+        Object.keys(
+          extractAdmissionScoresFromText(entry.content, "2006-I_A_2014-I"),
+        ).length > 0),
   );
   if (
     previousScoreFlow &&
@@ -703,7 +834,20 @@ export function buildAdmissionTargetScoreAnswer(
       .map((entry) => entry.content),
     message,
   ]);
-  if (!program) return null;
+  if (!program) {
+    if (asksForReferenceLinks) {
+      return {
+        response: `Puedes consultar los [puntajes históricos de referencia](${config.admision.puntajesReferenciaUrl}) (2026-1, aplicables como referencia para 2027-1) y el [simulador oficial](${config.admision.simuladorUrl}). Si quieres que calcule tu puntaje ponderado aquí, dime el programa, el año en que presentaste Saber 11 y tus puntajes por área.`,
+        documents: [{ id: "local", filename: "admission-scoring.ts", score: 1 }],
+      };
+    }
+    return null;
+  }
+
+  // Medicina tiene régimen especial propio (Acuerdos 090 y 414 de 2026) indexado en RAG.
+  if (normalizeAdmissionProgram(program) === "medicina") {
+    return null;
+  }
 
   let references = ADMISSION_REFERENCE_SCORES.filter(
     (reference) =>
@@ -759,6 +903,21 @@ export function buildAdmissionScoreCalculationAnswer(
   const context = buildAdmissionScoreContext(message, history);
   if (!context) return null;
 
+  const normalizedCurrentMessage = normalizeAdmissionProgram(message);
+  const hasScoresInContext = Object.keys(context.scores).length > 0;
+  // Permite que consultas informativas sobre requisitos/puntajes de Medicina
+  // sin puntajes propios vayan a RAG (Acuerdos 090 y 414 de 2026).
+  if (
+    context.program &&
+    normalizeAdmissionProgram(context.program) === "medicina" &&
+    !hasScoresInContext &&
+    !/\b(?:calcular|calculo|ponderad|simulador)\b/.test(
+      normalizedCurrentMessage,
+    )
+  ) {
+    return null;
+  }
+
   if (context.periodNeedsClarification) {
     return {
       response:
@@ -768,9 +927,14 @@ export function buildAdmissionScoreCalculationAnswer(
   }
   const period = context.period;
   if (!period) {
+    const response =
+      context.overallScore !== null && !hasScoresInContext
+        ? `El puntaje global (${context.overallScore}) no sustituye el puntaje ponderado, porque cada programa asigna pesos distintos por área. Para calcular tu puntaje ponderado, dime en qué año presentaste Saber 11 (si fue en 2014, indica si fue 2014-I o 2014-II) y comparte tus puntajes por área.`
+        : !hasScoresInContext
+          ? "Para calcular tu puntaje ponderado, dime en qué año presentaste Saber 11 (si fue en 2014, indícame también si fue en el periodo I o II) y comparte tus puntajes por área."
+          : "Para calcular tu puntaje ponderado, dime en qué año presentaste Saber 11. Si fue en 2014, indícame también si fue en el periodo I o II.";
     return {
-      response:
-        "Para calcular tu puntaje ponderado, dime en qué año presentaste Saber 11. Si fue en 2014, indícame también si fue en el periodo I o II.",
+      response,
       documents: [{ id: "local", filename: "admission-scoring.ts", score: 1 }],
     };
   }
@@ -793,7 +957,23 @@ export function buildAdmissionScoreCalculationAnswer(
     };
   }
 
-  const normalizedMessage = normalizeAdmissionProgram(message);
+  const allUserMessages = [
+    ...history
+      .filter((entry) => entry.role === "user")
+      .map((entry) => entry.content),
+    message,
+  ];
+  let campusScopeStart = 0;
+  for (let index = allUserMessages.length - 1; index >= 0; index -= 1) {
+    if (findAdmissionProgram([allUserMessages[index]])) {
+      campusScopeStart = index;
+      break;
+    }
+  }
+  const campusScopeMessages = allUserMessages
+    .slice(campusScopeStart)
+    .map(normalizeAdmissionProgram);
+
   const results = programs.map((program) => {
     const weightedScore = Number(
       calculateWeightedAdmissionScore(
@@ -807,18 +987,30 @@ export function buildAdmissionScoreCalculationAnswer(
         normalizeAdmissionProgram(reference.program) ===
         normalizeAdmissionProgram(program.name),
     );
-    const requestedCampuses = references
-      .filter((reference) =>
-        normalizedMessage.includes(
-          normalizeAdmissionProgram(reference.campus),
-        ),
-      )
-      .map((reference) => reference.campus);
-    const requestedShifts = references
-      .filter((reference) =>
-        normalizedMessage.includes(normalizeAdmissionProgram(reference.shift)),
-      )
-      .map((reference) => reference.shift);
+    let requestedCampuses: string[] = [];
+    for (const scopeText of [...campusScopeMessages].reverse()) {
+      const matchedCampuses = references
+        .filter((reference) =>
+          scopeText.includes(normalizeAdmissionProgram(reference.campus)),
+        )
+        .map((reference) => reference.campus);
+      if (matchedCampuses.length > 0) {
+        requestedCampuses = matchedCampuses;
+        break;
+      }
+    }
+    let requestedShifts: string[] = [];
+    for (const scopeText of [...campusScopeMessages].reverse()) {
+      const matchedShifts = references
+        .filter((reference) =>
+          scopeText.includes(normalizeAdmissionProgram(reference.shift)),
+        )
+        .map((reference) => reference.shift);
+      if (matchedShifts.length > 0) {
+        requestedShifts = matchedShifts;
+        break;
+      }
+    }
     if (requestedCampuses.length > 0) {
       references = references.filter((reference) =>
         requestedCampuses.includes(reference.campus),
@@ -873,6 +1065,14 @@ function getMatchingAdmissionPrograms(
     ),
   );
   if (exactMatches.length > 0) return exactMatches;
+
+  // Si el nombre corresponde exactamente a un programa del catálogo sin
+  // ponderación verificada (por ejemplo, Medicina), no lo sustituyas por otro
+  // programa con coincidencia parcial de tokens (como Medicina Veterinaria).
+  const isKnownUnweightedProgram = localData
+    .getProgramas()
+    .some((program) => normalizeAdmissionProgram(program.prog_nombre) === query);
+  if (isKnownUnweightedProgram) return [];
 
   const queryTokens = query.split(" ").filter((token) => token.length > 2);
   if (queryTokens.length === 0) return [];
@@ -1866,9 +2066,20 @@ Tu objetivo es ayudar a estudiantes con información verificable de los document
     message: string,
     history: ChatMessage[],
   ): GptQueryResult | null {
+    const normalizedMessage = normalizeText(message);
     if (
       !/\b(?:me interesa|quiero|quisiera|me gustaria|estoy pensando en)\b[\s\S]{0,80}\b(?:estudiar|ingresar)\b/.test(
-        normalizeText(message),
+        normalizedMessage,
+      )
+    ) {
+      return null;
+    }
+    // No interceptar mensajes que también formulan una pregunta concreta
+    // (puntajes, pensum, duración, requisitos, fechas, costos, trámites, etc.).
+    if (
+      /[¿?]/.test(message) ||
+      /\b(?:puntajes?|icfes|saber\s*11|ponderad|simulador|corte|pensum|malla|materias|asignaturas|duracion|semestres?|requisitos?|inscripcion|calendario|fechas?|costo|valor|pin|cupos?|beca|homolog|traslado|transferencia)\b/.test(
+        normalizedMessage,
       )
     ) {
       return null;
@@ -1985,12 +2196,6 @@ Tu objetivo es ayudar a estudiantes con información verificable de los document
           };
         }
 
-        const studyInterestResponse = this.buildStudyInterestResponse(
-          message,
-          history,
-        );
-        if (studyInterestResponse) return studyInterestResponse;
-
         const admissionTargetScoreAnswer = buildAdmissionTargetScoreAnswer(
           message,
           history,
@@ -2002,6 +2207,12 @@ Tu objetivo es ayudar a estudiantes con información verificable de los document
         if (admissionScoreCalculationAnswer) {
           return admissionScoreCalculationAnswer;
         }
+
+        const studyInterestResponse = this.buildStudyInterestResponse(
+          message,
+          history,
+        );
+        if (studyInterestResponse) return studyInterestResponse;
 
         const previousUserMessage = [...history]
           .reverse()
