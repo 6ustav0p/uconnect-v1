@@ -17,25 +17,53 @@ import {
   pepUploadService,
   gptAgentService,
   gptVectorStoreService,
+  documentIngestionService,
   faqService,
   faqKbAdminService,
   localDataService,
 } from "../services";
 import { config } from "../config";
-import { logger, normalizeText } from "../utils";
-import multer from "multer";
-import { ADMISSION_GUIDED_QUESTIONS } from "../config/prompts";
 import {
-  ADMISSIONS_REGISTRATION_URL,
+  isRegistrationPortalQuery,
+  isRegistrationSupportQuery,
+  hasSpecialAdmissionIntent,
+  isAcademicCalendarQuery,
+  isMedicineSpecialAdmissionQuery,
+  isAcademicLevelFollowup as isAcademicLevelReply,
+  isCalendarLevelFollowup,
+  isAcademicOfferingQuery,
+  isEthnicAdmissionBenefitQuery,
+  isEthnicAdmissionProcessQuery,
+  isGeneralAdmissionRequirementsQuery,
+  isCompoundQuestion,
+  isRegistrationPurchaseQuery,
+  isRegistrationStepsQuery,
+  logger,
+  normalizeAcademicLevelFollowup,
+  normalizeText,
+  findLikelyInstitutionalCorrection,
+  splitCompoundQuestion,
+} from "../utils";
+import multer from "multer";
+import {
+  ADMISSION_GUIDED_QUESTIONS,
+  CORI_WELCOME_MESSAGE,
+} from "../config/prompts";
+import {
+  ensureMandatoryAcademicLinks,
+  getRegistrationCostAndPurchaseAnswer,
   getRegistrationCostAnswer,
   getRegistrationPortalAnswer,
+  getRegistrationSupportAnswer,
 } from "../config/admission-faq";
 import { createAdminAuthMiddleware } from "./admin-auth";
 
 const app = express();
 app.set("trust proxy", 1);
 const PORT = process.env.PORT || 3000;
-const CORS_ORIGIN = process.env.CORS_ORIGIN || "*";
+const configuredCorsOrigin = process.env.CORS_ORIGIN?.trim();
+const CORS_ORIGIN =
+  configuredCorsOrigin || (config.env === "production" ? false : "*");
 
 // ============================================
 // MIDDLEWARE
@@ -72,64 +100,53 @@ const ACADEMIC_LEVEL_KEYWORDS =
 const PREGRADO_LEVEL_KEYWORDS = /pregrado|pregado/i;
 const POSTGRADO_KEYWORDS =
   /posgrado|postgrado|maestr[ií]a|doctorado|especializaci[oó]n/i;
-const ACADEMIC_LEVEL_FOLLOWUP =
-  /^(pregrado|pregado|posgrado|postgrado|maestr[ií]a|doctorado|especializaci[oó]n)$/i;
 const ACADEMIC_LEVEL_CLARIFICATION =
   /¿?te refieres a pregrado o a posgrado\?/i;
 const ACADEMIC_LEVEL_SENSITIVE_QUERY =
   /inscrip|matr[ií]cula|fecha|calendario|clases?|inici\w*|estudiantes?\s+(nuevos?|antiguos?)|cupo|admisi[oó]n|pensum|materias|asignaturas|programas?|carreras?|requisit|costos?|duraci[oó]n/i;
-const ACADEMIC_CALENDAR_QUERY =
-  /calendario|fecha|inici\w*|cu[aá]ndo.*(clases?|semestre|periodo|matr[ií]cula|inscrip|resultados?|admitidos?)|(?:resultados?|admitidos?).*(?:publican|fecha|cu[aá]ndo)|clases?.*(inician|empiezan|comienzan)/i;
 const SPECIAL_ADMISSION_CONTEXT =
-  /beneficios?|cupos?\s+(?:especial(?:es)?|poblacional(?:es)?)|comunidades?\s+(?:afro|palenquer|ind[ií]gen)/i;
+  /beneficios?|cupos?\s+(?:especial(?:es)?|poblacional(?:es)?)|comunidades?\s+(?:afro|palenquer|ind[ií]gen)|indios?|desplazad[oa]s?|v[ií]ctimas?|circunscripci[oó]n/i;
 const REGISTRATION_COST_QUERY =
   /(?:valor|costo|precio|cuanto|vale)[\s\S]{0,80}\b(?:pin|inscripcion|matricula)\b|\b(?:pin|inscripcion|matricula)\b[\s\S]{0,80}(?:valor|costo|precio|cuanto|vale)|derecho\s+de\s+inscripcion/i;
-const REGISTRATION_PORTAL_QUERY =
-  /(?:donde|como|cual\s+es|via|enlace|link|liga|portal|pagina)[\s\S]{0,80}(?:inscrib|inscripcion|registro)/i;
-const GENERAL_ADMISSION_REQUIREMENTS_QUERY =
-  /(?:requisitos?|documentos?)[\s\S]{0,80}(?:ingresar|admisi[oó]n)|(?:ingresar|admisi[oó]n)[\s\S]{0,80}(?:requisitos?|documentos?)/i;
-const SPECIAL_ADMISSION_QUERY =
-  /acuerdo\s*062|cupo\s+especial|v[ií]ctima|afro|ind[ií]gena|discapacidad|deportista|veterano/i;
 const ADMISSION_SCORE_QUERY =
-  /cu[aá]nto\s+(?:debo|necesito|hay\s+que)\s+sacar|puntajes?\s+(?:de\s+)?referencia|puntaje|icfes|saber\s*11|ponderad|simulador|nota\s+de\s+corte|corte\s+(?:de\s+)?(?:admisi[oó]n|ingreso)?/i;
+  /cu[aá]nto\s+(?:debo|necesito|hay\s+que)\s+sacar|puntajes?\s+(?:de\s+)?referencia|puntaje|icfes|saber\s*11|ponderad|simulador|nota\s+de\s+corte|corte\s+(?:de\s+)?(?:admisi[oó]n|ingreso)?|(?:saqu[eé]|obtuve|tengo)\s+\d{2,3}[\s\S]{0,80}(?:pruebas|pasar|ingresar|entrar)/i;
 
-function isAdmissionScoreQuery(message: string): boolean {
-  return ADMISSION_SCORE_QUERY.test(message);
+function isAdmissionScoreQuery(
+  message: string,
+  history: Array<{ role: string; content: string }> = [],
+): boolean {
+  if (ADMISSION_SCORE_QUERY.test(message)) return true;
+
+  const latestAssistant = [...history]
+    .reverse()
+    .find((entry) => entry.role === "assistant");
+  if (
+    !latestAssistant ||
+    !/puntaj|icfes|saber|[áa]reas|pruebas/i.test(latestAssistant.content)
+  ) {
+    return false;
+  }
+
+  const normalizedMessage = normalizeText(message).trim();
+  const examYearReply =
+    /\b20(?:0[6-9]|1\d|2\d)\b/.test(normalizedMessage) &&
+    /\b(?:presente|hice|rendi|prueba|examen|periodo|ano)\b/.test(
+      normalizedMessage,
+    );
+  return (
+    /^(?:(?:y|ok|si)\s+)?(?:(?:saque|obtuve|tengo|me dio)\s+)?\d{1,3}(?:[.,]\d+)?\s*(?:puntos?)?$/.test(
+      normalizedMessage,
+    ) ||
+    examYearReply ||
+    /^20(?:0[6-9]|1\d|2\d)(?:[-\s]*(?:i|ii))?$/.test(normalizedMessage) ||
+    /\b\d{1,3}\b[\s\S]{0,40}\b(?:lectura|matematicas|sociales|naturales|ingles|quimica|fisica|biologia|lenguaje|filosofia)\b/.test(
+      normalizedMessage,
+    )
+  );
 }
 
 function isRegistrationCostQuery(message: string): boolean {
   return REGISTRATION_COST_QUERY.test(normalizeText(message));
-}
-
-function isRegistrationPortalQuery(message: string): boolean {
-  return REGISTRATION_PORTAL_QUERY.test(normalizeText(message));
-}
-
-function buildAdmissionScoreResponse(): string {
-  const { simuladorUrl, puntajesReferenciaUrl } = config.admision;
-
-  return (
-    "No existe un puntaje único para todas las carreras: el resultado depende " +
-    "del promedio ponderado y del programa al que aspiras. Calcula tu resultado " +
-    "con tus puntajes de Saber 11 y compáralo con los puntajes de referencia de " +
-    "la convocatoria vigente.\n\n" +
-    "🧮 [**Descargar el simulador de promedio ponderado**](" +
-    `${simuladorUrl})\n\n` +
-    "📊 [**Consultar los puntajes de referencia por programa y jornada**](" +
-    `${puntajesReferenciaUrl})\n\n` +
-    "Los puntajes históricos son orientativos y no garantizan la admisión en " +
-    "una convocatoria futura."
-  );
-}
-
-function buildGeneralAdmissionRequirementsResponse(): string {
-  return (
-    "Para ingresar a un programa de pregrado debes revisar la convocatoria vigente y " +
-    "cargar los documentos que allí se indiquen, normalmente el documento de identidad " +
-    "y los soportes académicos solicitados. Algunos programas o modalidades pueden exigir " +
-    "requisitos adicionales. Consulta la convocatoria oficial y el portal de Admisiones y " +
-    `Registro: ${ADMISSIONS_REGISTRATION_URL}`
-  );
 }
 
 function hasPregradoAdmissionsContext(
@@ -188,14 +205,30 @@ function getPendingAcademicLevelQuestion(
   return undefined;
 }
 
-function normalizeAcademicLevel(value: string): string {
-  return /^pregado$/i.test(value.trim()) ? "pregrado" : value.trim();
+function getChatResponseCacheKey(message: string): string {
+  const normalized = normalizeText(message)
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return `chat-response:v4:${normalized}`;
+}
+
+async function invalidateChatResponseCacheSafe(): Promise<void> {
+  try {
+    await chatRepository.invalidateCache();
+  } catch (error) {
+    logger.warn("No se pudo invalidar la caché de respuestas", {
+      error: (error as Error).message,
+    });
+  }
 }
 
 function needsAcademicLevelClarification(
   message: string,
   history: Array<{ role: string; content: string }>,
 ): boolean {
+  if (isRegistrationSupportQuery(message)) return false;
+  if (hasSpecialAdmissionIntent(message)) return false;
   if (isRegistrationCostQuery(message)) return false;
   // El producto está orientado a aspirantes y la oferta pública local es de
   // pregrado; una consulta genérica de carreras debe poder resolverse sin
@@ -255,27 +288,18 @@ const upload = multer({
 
 app.get("/api/health", async (_req: Request, res: Response) => {
   const dbConnected = database.getConnectionStatus();
-  try {
-    const gptAvailable = await gptAgentService.isAvailable();
+  const gptConfigured = Boolean(
+    config.openai.apiKey && config.openai.vectorStoreId,
+  );
 
-    res.json({
-      status: dbConnected ? "ok" : "degraded",
-      timestamp: new Date().toISOString(),
-      services: {
-        database: dbConnected ? "connected" : "disconnected",
-        gpt: gptAvailable ? "available" : "unavailable",
-      },
-    });
-  } catch (error) {
-    res.status(503).json({
-      status: "degraded",
-      timestamp: new Date().toISOString(),
-      services: {
-        database: "unknown",
-        gpt: "unknown",
-      },
-    });
-  }
+  res.json({
+    status: dbConnected && gptConfigured ? "ok" : "degraded",
+    timestamp: new Date().toISOString(),
+    services: {
+      database: dbConnected ? "connected" : "disconnected",
+      gpt: gptConfigured ? "configured" : "unconfigured",
+    },
+  });
 });
 
 function normalizeOptionalId(value: unknown): string | undefined {
@@ -354,6 +378,22 @@ async function ensureSessionMetricsSafe(
   }
 }
 
+async function shouldPromptRatingSafe(sessionId: string): Promise<boolean> {
+  try {
+    const metric = await metricsRepository.findSessionMetric(sessionId);
+    return (
+      (metric?.exchangeCount || 0) >= 3 &&
+      (metric?.feedbackCount || 0) === 0
+    );
+  } catch (error) {
+    logger.warn("No se pudo verificar el umbral de calificación", {
+      error: (error as Error).message,
+      sessionId,
+    });
+    return false;
+  }
+}
+
 // ============================================
 // ESTADÍSTICAS
 // ============================================
@@ -399,6 +439,7 @@ app.post("/api/chat/session", async (_req: Request, res: Response) => {
   res.status(201).json({
     sessionId,
     userId,
+    welcomeMessage: CORI_WELCOME_MESSAGE,
     suggestedQuestions,
   });
 });
@@ -436,14 +477,127 @@ app.post("/api/chat", chatLimiter, async (req: Request, res: Response) => {
     await ensureSessionMetricsSafe(activeSessionId, activeUserId);
     const trimmedMessage = message.trim();
     const startedAt = Date.now();
-    const history = await chatRepository.getHistory(activeSessionId, 10);
-    const lastUserMessage = [...history]
-      .reverse()
-      .find((item) => item.role === "user");
+    const responseMessageId = randomUUID();
+    const history = await chatRepository.getHistory(activeSessionId, 50);
     const pendingAcademicLevelQuestion = getPendingAcademicLevelQuestion(history);
     const isAcademicLevelFollowup =
       Boolean(pendingAcademicLevelQuestion) &&
-      ACADEMIC_LEVEL_FOLLOWUP.test(trimmedMessage);
+      isAcademicLevelReply(trimmedMessage);
+    const calendarLevelFollowup = isCalendarLevelFollowup(
+      trimmedMessage,
+      pendingAcademicLevelQuestion,
+    );
+    const registrationSupportFollowup =
+      isAcademicLevelReply(trimmedMessage) &&
+      Boolean(
+        pendingAcademicLevelQuestion &&
+          isRegistrationSupportQuery(pendingAcademicLevelQuestion),
+      );
+    const registrationSupportQuery =
+      isRegistrationSupportQuery(trimmedMessage) ||
+      registrationSupportFollowup;
+
+    if (registrationSupportQuery && !isCompoundQuestion(trimmedMessage)) {
+      const supportContext = isRegistrationSupportQuery(trimmedMessage)
+        ? trimmedMessage
+        : pendingAcademicLevelQuestion || trimmedMessage;
+      const supportAnswer = ensureMandatoryAcademicLinks(
+        getRegistrationSupportAnswer(),
+        supportContext,
+      );
+
+      await chatRepository.addMessage(activeSessionId, "user", trimmedMessage);
+      await chatRepository.addMessage(
+        activeSessionId,
+        "assistant",
+        supportAnswer,
+        { sources: ["FAQ"] },
+      );
+      await trackConversationTurnSafe({
+        sessionId: activeSessionId,
+        userId: activeUserId,
+        route: "faq",
+        responseTimeMs: Date.now() - startedAt,
+        tokensUsed: { input: 0, output: 0 },
+      });
+
+      return res.json({
+        sessionId: activeSessionId,
+        userId: activeUserId,
+        messageId: responseMessageId,
+        shouldPromptRating: await shouldPromptRatingSafe(activeSessionId),
+        response: {
+          message: supportAnswer,
+          sources: ["FAQ"],
+          tokensUsed: { input: 0, output: 0 },
+          engine: "local-chat",
+          route: "faq",
+        },
+      });
+    }
+
+    const mixedSpecialAdmissionQuery =
+      (hasSpecialAdmissionIntent(trimmedMessage) &&
+        /inscrip|pin|pago|registro/i.test(normalizeText(trimmedMessage))) ||
+      isEthnicAdmissionProcessQuery(trimmedMessage) ||
+      isEthnicAdmissionBenefitQuery(trimmedMessage);
+    const admissionGuidanceQuery =
+      isAcademicCalendarQuery(trimmedMessage) ||
+      isMedicineSpecialAdmissionQuery(trimmedMessage) ||
+      Boolean(findLikelyInstitutionalCorrection(trimmedMessage)) ||
+      /\b(?:sede|campus)\b/.test(normalizeText(trimmedMessage)) ||
+      calendarLevelFollowup ||
+      isEthnicAdmissionBenefitQuery(trimmedMessage) ||
+      isGeneralAdmissionRequirementsQuery(trimmedMessage) ||
+      isRegistrationStepsQuery(trimmedMessage) ||
+      isAcademicOfferingQuery(trimmedMessage);
+    const faqMatch = await faqService.match(trimmedMessage);
+    if (
+      faqMatch &&
+      (faqMatch.score === 1 || faqMatch.score >= 0.9) &&
+      !isCompoundQuestion(trimmedMessage) &&
+      !isRegistrationCostQuery(trimmedMessage) &&
+      !mixedSpecialAdmissionQuery &&
+      !admissionGuidanceQuery &&
+      !isAdmissionScoreQuery(trimmedMessage, history)
+    ) {
+      const faqAnswer = ensureMandatoryAcademicLinks(
+        faqMatch.answer,
+        trimmedMessage,
+      );
+      await chatRepository.addMessage(activeSessionId, "user", trimmedMessage);
+      await chatRepository.addMessage(
+        activeSessionId,
+        "assistant",
+        faqAnswer,
+        { sources: ["FAQ KB"] },
+      );
+      await trackConversationTurnSafe({
+        sessionId: activeSessionId,
+        userId: activeUserId,
+        route: "faq",
+        responseTimeMs: Date.now() - startedAt,
+        tokensUsed: { input: 0, output: 0 },
+      });
+
+      return res.json({
+        sessionId: activeSessionId,
+        userId: activeUserId,
+        messageId: responseMessageId,
+        shouldPromptRating: await shouldPromptRatingSafe(activeSessionId),
+        response: {
+          message: faqAnswer,
+          sources: ["FAQ KB"],
+          tokensUsed: { input: 0, output: 0 },
+          engine: "local-chat",
+          route: "faq",
+        },
+      });
+    }
+
+    const lastUserMessage = [...history]
+      .reverse()
+      .find((item) => item.role === "user");
     const inheritsPregradoAdmissionsContext = hasPregradoAdmissionsContext(
       trimmedMessage,
       history,
@@ -453,7 +607,7 @@ app.post("/api/chat", chatLimiter, async (req: Request, res: Response) => {
       history,
     );
     const routedMessage = isAcademicLevelFollowup
-      ? `${pendingAcademicLevelQuestion} ${normalizeAcademicLevel(trimmedMessage)}`
+      ? `${pendingAcademicLevelQuestion} ${normalizeAcademicLevelFollowup(trimmedMessage)}`
       : inheritsPregradoAdmissionsContext || inheritsPregradoConversationContext
         ? `${trimmedMessage} pregrado`
       : trimmedMessage;
@@ -468,10 +622,11 @@ app.post("/api/chat", chatLimiter, async (req: Request, res: Response) => {
       )?.content;
     const routedMessageWithAdmissionGroup =
       admissionGroupContext &&
-      /requisitos?|documentos?|soportes?/i.test(trimmedMessage)
+      /requisitos?|documentos?|soportes?|pasos?|inscrib\w*|inscripci[oó]n|registro|postul\w*|aplic\w*|tramite/i.test(
+        trimmedMessage,
+      )
         ? `${routedMessage}\nContexto del grupo de admisión: ${admissionGroupContext}`
         : routedMessage;
-    const isAcademicCalendarQuery = ACADEMIC_CALENDAR_QUERY.test(routedMessage);
     const hasPostgradoContext =
       POSTGRADO_KEYWORDS.test(routedMessage) ||
       (lastUserMessage ? POSTGRADO_KEYWORDS.test(lastUserMessage.content) : false);
@@ -498,6 +653,8 @@ app.post("/api/chat", chatLimiter, async (req: Request, res: Response) => {
       return res.json({
         sessionId: activeSessionId,
         userId: activeUserId,
+        messageId: responseMessageId,
+        shouldPromptRating: await shouldPromptRatingSafe(activeSessionId),
         response: {
           message: clarification,
           tokensUsed: { input: 0, output: 0 },
@@ -507,50 +664,23 @@ app.post("/api/chat", chatLimiter, async (req: Request, res: Response) => {
       });
     }
 
+    const isRegistrationCostAndPurchaseQuery =
+      isRegistrationCostQuery(routedMessage) &&
+      isRegistrationPurchaseQuery(routedMessage) &&
+      splitCompoundQuestion(routedMessage).length === 2;
     if (
-      isAdmissionScoreQuery(trimmedMessage) &&
-      !POSTGRADO_KEYWORDS.test(trimmedMessage)
+      isRegistrationCostQuery(routedMessage) &&
+      (!isCompoundQuestion(routedMessage) ||
+        isRegistrationCostAndPurchaseQuery) &&
+      !hasPostgradoContext &&
+      !hasSpecialAdmissionIntent(routedMessage)
     ) {
-      const admissionScoreResponse = buildAdmissionScoreResponse();
-
-      await chatRepository.addMessage(activeSessionId, "user", trimmedMessage);
-      await chatRepository.addMessage(
-        activeSessionId,
-        "assistant",
-        admissionScoreResponse,
-        {
-          sources: [
-            "Simulador de promedio ponderado",
-            "Puntajes de referencia",
-          ],
-        },
+      const registrationCostResponse = ensureMandatoryAcademicLinks(
+        isRegistrationPurchaseQuery(routedMessage)
+          ? getRegistrationCostAndPurchaseAnswer()
+          : getRegistrationCostAnswer(),
+        routedMessage,
       );
-      await trackConversationTurnSafe({
-        sessionId: activeSessionId,
-        userId: activeUserId,
-        route: "faq",
-        responseTimeMs: Date.now() - startedAt,
-        tokensUsed: { input: 0, output: 0 },
-      });
-
-      return res.json({
-        sessionId: activeSessionId,
-        userId: activeUserId,
-        response: {
-          message: admissionScoreResponse,
-          sources: [
-            "Simulador de promedio ponderado",
-            "Puntajes de referencia",
-          ],
-          tokensUsed: { input: 0, output: 0 },
-          engine: "local-chat",
-          route: "faq",
-        },
-      });
-    }
-
-    if (isRegistrationCostQuery(routedMessage) && !hasPostgradoContext) {
-      const registrationCostResponse = getRegistrationCostAnswer();
 
       await chatRepository.addMessage(activeSessionId, "user", trimmedMessage);
       await chatRepository.addMessage(
@@ -570,6 +700,8 @@ app.post("/api/chat", chatLimiter, async (req: Request, res: Response) => {
       return res.json({
         sessionId: activeSessionId,
         userId: activeUserId,
+        messageId: responseMessageId,
+        shouldPromptRating: await shouldPromptRatingSafe(activeSessionId),
         response: {
           message: registrationCostResponse,
           sources: ["FAQ"],
@@ -580,8 +712,16 @@ app.post("/api/chat", chatLimiter, async (req: Request, res: Response) => {
       });
     }
 
-    if (isRegistrationPortalQuery(routedMessage) && !hasPostgradoContext) {
-      const registrationPortalResponse = getRegistrationPortalAnswer();
+    if (
+      isRegistrationPortalQuery(routedMessage) &&
+      !isCompoundQuestion(routedMessage) &&
+      !hasPostgradoContext &&
+      !hasSpecialAdmissionIntent(routedMessage)
+    ) {
+      const registrationPortalResponse = ensureMandatoryAcademicLinks(
+        getRegistrationPortalAnswer(),
+        routedMessage,
+      );
 
       await chatRepository.addMessage(activeSessionId, "user", trimmedMessage);
       await chatRepository.addMessage(
@@ -601,6 +741,8 @@ app.post("/api/chat", chatLimiter, async (req: Request, res: Response) => {
       return res.json({
         sessionId: activeSessionId,
         userId: activeUserId,
+        messageId: responseMessageId,
+        shouldPromptRating: await shouldPromptRatingSafe(activeSessionId),
         response: {
           message: registrationPortalResponse,
           sources: ["FAQ"],
@@ -611,39 +753,78 @@ app.post("/api/chat", chatLimiter, async (req: Request, res: Response) => {
       });
     }
 
-    if (
-      GENERAL_ADMISSION_REQUIREMENTS_QUERY.test(routedMessage) &&
-      !hasPostgradoContext &&
-      !SPECIAL_ADMISSION_QUERY.test(routedMessage)
-    ) {
-      const requirementsResponse = buildGeneralAdmissionRequirementsResponse();
-
-      await chatRepository.addMessage(activeSessionId, "user", trimmedMessage);
-      await chatRepository.addMessage(
-        activeSessionId,
-        "assistant",
-        requirementsResponse,
-        { sources: ["FAQ"] },
+    const cacheKey = getChatResponseCacheKey(routedMessageWithAdmissionGroup);
+    const isCampusOrCatalogQuery =
+      isAcademicOfferingQuery(routedMessageWithAdmissionGroup) ||
+      /\b(?:sede|campus)\b/.test(
+        normalizeText(routedMessageWithAdmissionGroup),
+      ) ||
+      Boolean(
+        findLikelyInstitutionalCorrection(routedMessageWithAdmissionGroup),
       );
-      await trackConversationTurnSafe({
-        sessionId: activeSessionId,
-        userId: activeUserId,
-        route: "faq",
-        responseTimeMs: Date.now() - startedAt,
-        tokensUsed: { input: 0, output: 0 },
-      });
+    const hasDeterministicAdmissionAnswer =
+      isEthnicAdmissionBenefitQuery(routedMessageWithAdmissionGroup) ||
+      isEthnicAdmissionProcessQuery(routedMessageWithAdmissionGroup) ||
+      isGeneralAdmissionRequirementsQuery(routedMessageWithAdmissionGroup) ||
+      isRegistrationStepsQuery(routedMessageWithAdmissionGroup) ||
+      isMedicineSpecialAdmissionQuery(routedMessageWithAdmissionGroup) ||
+      isCampusOrCatalogQuery;
+    const canUseChatResponseCache =
+      history.length === 0 &&
+      cacheKey.length > 14 &&
+      !hasDeterministicAdmissionAnswer;
+    if (config.chatbot.cacheEnabled && canUseChatResponseCache) {
+      try {
+        const cached =
+          await chatRepository.getCached<
+            Awaited<ReturnType<typeof gptAgentService.processQuery>>
+          >(cacheKey);
 
-      return res.json({
-        sessionId: activeSessionId,
-        userId: activeUserId,
-        response: {
-          message: requirementsResponse,
-          sources: ["FAQ"],
-          tokensUsed: { input: 0, output: 0 },
-          engine: "local-chat",
-          route: "faq",
-        },
-      });
+        if (
+          cached &&
+          typeof cached.response === "string" &&
+          Array.isArray(cached.documents)
+        ) {
+          const cachedResponse = ensureMandatoryAcademicLinks(
+            cached.response,
+            routedMessageWithAdmissionGroup,
+          );
+          await chatRepository.addMessage(
+            activeSessionId,
+            "user",
+            trimmedMessage,
+          );
+          await chatRepository.addMessage(
+            activeSessionId,
+            "assistant",
+            cachedResponse,
+            { sources: cached.documents.map((document) => document.filename) },
+          );
+          await trackConversationTurnSafe({
+            sessionId: activeSessionId,
+            userId: activeUserId,
+            route: "documents",
+            responseTimeMs: Date.now() - startedAt,
+            tokensUsed: { input: 0, output: 0 },
+          });
+
+          return res.json({
+            sessionId: activeSessionId,
+            userId: activeUserId,
+            messageId: responseMessageId,
+            shouldPromptRating: await shouldPromptRatingSafe(activeSessionId),
+            response: {
+              message: cachedResponse,
+              engine: "gpt-rag",
+              route: "documents",
+            },
+          });
+        }
+      } catch (error) {
+        logger.warn("No se pudo consultar la caché de respuestas", {
+          error: (error as Error).message,
+        });
+      }
     }
 
     const gptResult = await gptAgentService.processQuery(
@@ -653,12 +834,31 @@ app.post("/api/chat", chatLimiter, async (req: Request, res: Response) => {
         history,
       },
     );
+    const responseText = ensureMandatoryAcademicLinks(
+      gptResult.response,
+      routedMessageWithAdmissionGroup,
+    );
+
+    if (config.chatbot.cacheEnabled && canUseChatResponseCache) {
+      try {
+        await chatRepository.setCache(
+          cacheKey,
+          { ...gptResult, response: responseText },
+          "query_result",
+          config.chatbot.chatResponseCacheTTLSeconds,
+        );
+      } catch (error) {
+        logger.warn("No se pudo guardar la respuesta en caché", {
+          error: (error as Error).message,
+        });
+      }
+    }
 
     await chatRepository.addMessage(activeSessionId, "user", trimmedMessage);
     await chatRepository.addMessage(
       activeSessionId,
       "assistant",
-      gptResult.response,
+      responseText,
       {
         sources: gptResult.documents.map((doc) => doc.filename),
       },
@@ -675,8 +875,10 @@ app.post("/api/chat", chatLimiter, async (req: Request, res: Response) => {
     res.json({
       sessionId: activeSessionId,
       userId: activeUserId,
+      messageId: responseMessageId,
+      shouldPromptRating: await shouldPromptRatingSafe(activeSessionId),
       response: {
-        message: gptResult.response,
+        message: responseText,
         engine: "gpt-rag",
         route: "documents",
       },
@@ -728,131 +930,220 @@ app.get("/api/chat/:sessionId/history", async (req: Request, res: Response) => {
   }
 });
 
-// Finalizar sesión
-app.delete("/api/chat/:sessionId", async (req: Request, res: Response) => {
+// Finalizar y liberar una sesión efímera.
+const deleteChatSessionHandler = async (req: Request, res: Response) => {
   try {
-    const sessionId = Array.isArray(req.params.sessionId)
+    const sessionParam = Array.isArray(req.params.sessionId)
       ? req.params.sessionId[0]
       : req.params.sessionId;
+    const sessionId = String(sessionParam || "").trim();
+    if (!sessionId) {
+      return res.status(400).json({
+        error: true,
+        code: "INVALID_REQUEST",
+        message: "El parámetro 'sessionId' es requerido",
+      });
+    }
 
+    await chatRepository.deleteSession(sessionId);
     await metricsRepository.closeSession(sessionId);
 
-    res.json({
-      message: "Sesión finalizada correctamente",
+    return res.json({
+      message: "Sesión finalizada y liberada correctamente",
     });
   } catch (error) {
-    res.status(500).json({
+    logger.error("Error finalizando sesión", {
+      error: (error as Error).message,
+    });
+    return res.status(500).json({
       error: true,
       code: "INTERNAL_ERROR",
       message: "Error finalizando sesión",
     });
   }
-});
+};
 
-app.post(
-  "/api/chat/:sessionId/feedback",
-  async (req: Request, res: Response) => {
-    try {
-      const sessionParam = Array.isArray(req.params.sessionId)
-        ? req.params.sessionId[0]
-        : req.params.sessionId;
-      const sessionId = String(sessionParam || "").trim();
-      if (!sessionId) {
-        return res.status(400).json({
-          error: true,
-          code: "INVALID_REQUEST",
-          message: "El parámetro 'sessionId' es requerido",
-        });
-      }
+app.delete("/api/chat/session/:sessionId", deleteChatSessionHandler);
+app.delete("/api/chat/:sessionId", deleteChatSessionHandler);
 
-      const userId = normalizeOptionalId(req.body?.userId);
-      const scoreRaw = req.body?.score ?? req.body?.rating;
-      const score =
-        typeof scoreRaw === "number"
-          ? scoreRaw
-          : typeof scoreRaw === "string"
-            ? Number(scoreRaw)
-            : undefined;
-      const helpful = parseBooleanLike(req.body?.helpful);
-      const resolved = parseBooleanLike(req.body?.resolved) ?? false;
-      const comment =
-        typeof req.body?.comment === "string"
-          ? req.body.comment.trim()
-          : undefined;
-      const category = normalizeFeedbackCategory(req.body?.category);
-      const tags = Array.isArray(req.body?.tags)
-        ? req.body.tags.map((tag: unknown) => String(tag).trim()).filter(Boolean)
-        : [];
-      const routeRaw = req.body?.route;
-      const providedRoute =
-        typeof routeRaw === "string" &&
-        ["faq", "documents", "general"].includes(routeRaw.trim().toLowerCase())
-          ? (routeRaw.trim().toLowerCase() as "faq" | "documents" | "general")
-          : undefined;
-      const sessionMetric = await metricsRepository.findSessionMetric(sessionId);
-      const route = providedRoute ?? sessionMetric?.lastRoute ?? "general";
-      const effectiveUserId = userId || sessionMetric?.userId;
-
-      const hasCommentSignal = typeof comment === "string" && comment.length > 0;
-      if (
-        typeof score !== "number" &&
-        typeof helpful !== "boolean" &&
-        !hasCommentSignal &&
-        typeof req.body?.resolved !== "boolean" &&
-        typeof req.body?.resolved !== "string"
-      ) {
-        return res.status(400).json({
-          error: true,
-          code: "INVALID_REQUEST",
-          message:
-            "Debes enviar al menos una señal de feedback: 'score', 'helpful', 'resolved' o 'comment'",
-        });
-      }
-
-      if (typeof score === "number" && (score < 1 || score > 5)) {
-        return res.status(400).json({
-          error: true,
-          code: "INVALID_REQUEST",
-          message: "El campo 'score' debe estar entre 1 y 5",
-        });
-      }
-
-      if (comment && comment.length > 1000) {
-        return res.status(400).json({
-          error: true,
-          code: "COMMENT_TOO_LONG",
-          message: "El comentario no puede exceder 1000 caracteres",
-        });
-      }
-
-      const feedback = await metricsRepository.recordFeedback({
-        sessionId,
-        userId: effectiveUserId,
-        route,
-        score,
-        helpful,
-        resolved,
-        category,
-        comment,
-        tags,
-      });
-
-      res.status(201).json({
-        message: "Feedback registrado correctamente",
-        data: feedback,
-      });
-    } catch (error) {
-      logger.error("Error en POST /api/chat/:sessionId/feedback", {
-        error: (error as Error).message,
-      });
-      res.status(500).json({
+const chatFeedbackHandler = async (req: Request, res: Response) => {
+  try {
+    const sessionParam = req.params.sessionId;
+    const sessionId =
+      normalizeOptionalId(sessionParam) ||
+      normalizeOptionalId(req.body?.sessionId);
+    if (!sessionId) {
+      return res.status(400).json({
         error: true,
-        code: "INTERNAL_ERROR",
-        message: "Error registrando feedback",
+        code: "INVALID_REQUEST",
+        message: "El campo 'sessionId' es requerido",
       });
     }
-  },
-);
+
+    const userId = normalizeOptionalId(req.body?.userId);
+    const requestedType =
+      typeof req.body?.type === "string"
+        ? req.body.type.trim().toLowerCase()
+        : undefined;
+    const reaction =
+      requestedType === "thumbs_up" || requestedType === "thumbs_down"
+        ? requestedType
+        : undefined;
+    if (
+      requestedType &&
+      !["rating", "thumbs", "comment", "thumbs_up", "thumbs_down"].includes(
+        requestedType,
+      )
+    ) {
+      return res.status(400).json({
+        error: true,
+        code: "INVALID_REQUEST",
+        message: "El campo 'type' debe ser rating, thumbs_up o thumbs_down",
+      });
+    }
+
+    const scoreRaw = req.body?.rating ?? req.body?.score;
+    const score =
+      typeof scoreRaw === "number"
+        ? scoreRaw
+        : typeof scoreRaw === "string" && scoreRaw.trim()
+          ? Number(scoreRaw)
+          : undefined;
+    const helpful =
+      reaction === "thumbs_up"
+        ? true
+        : reaction === "thumbs_down"
+          ? false
+          : parseBooleanLike(req.body?.helpful);
+    const resolved = parseBooleanLike(req.body?.resolved) ?? false;
+    const comment =
+      typeof req.body?.comment === "string"
+        ? req.body.comment.trim()
+        : undefined;
+    const messageId = normalizeOptionalId(req.body?.messageId);
+    const query =
+      typeof req.body?.query === "string" ? req.body.query.trim() : undefined;
+    const response =
+      typeof req.body?.response === "string"
+        ? req.body.response.trim()
+        : undefined;
+    const category = normalizeFeedbackCategory(req.body?.category);
+    const tags = Array.isArray(req.body?.tags)
+      ? req.body.tags.map((tag: unknown) => String(tag).trim()).filter(Boolean)
+      : [];
+    const routeRaw = req.body?.route;
+    const providedRoute =
+      typeof routeRaw === "string" &&
+      ["faq", "documents", "general"].includes(routeRaw.trim().toLowerCase())
+        ? (routeRaw.trim().toLowerCase() as "faq" | "documents" | "general")
+        : undefined;
+    const sessionMetric = await metricsRepository.findSessionMetric(sessionId);
+    const route = providedRoute ?? sessionMetric?.lastRoute ?? "general";
+    const effectiveUserId = userId || sessionMetric?.userId;
+    const isRating = requestedType === "rating" || score !== undefined;
+
+    if (
+      reaction &&
+      (!messageId || !query || !response)
+    ) {
+      return res.status(400).json({
+        error: true,
+        code: "INVALID_REQUEST",
+        message:
+          "El feedback puntual requiere 'messageId', 'query' y 'response'",
+      });
+    }
+
+    if (isRating && (score === undefined || !Number.isInteger(score))) {
+      return res.status(400).json({
+        error: true,
+        code: "INVALID_REQUEST",
+        message: "La calificación general debe ser un entero de 1 a 5",
+      });
+    }
+
+    if (isRating && score !== undefined && (score < 1 || score > 5)) {
+      return res.status(400).json({
+        error: true,
+        code: "INVALID_REQUEST",
+        message: "La calificación general debe estar entre 1 y 5",
+      });
+    }
+
+    if (isRating && (sessionMetric?.exchangeCount || 0) < 3) {
+      return res.status(403).json({
+        error: true,
+        code: "RATING_NOT_AVAILABLE",
+        message:
+          "La calificación general se habilita después de al menos tres intercambios efectivos",
+      });
+    }
+
+    const hasCommentSignal = typeof comment === "string" && comment.length > 0;
+    if (
+      !isRating &&
+      !reaction &&
+      typeof helpful !== "boolean" &&
+      !hasCommentSignal &&
+      typeof req.body?.resolved !== "boolean" &&
+      typeof req.body?.resolved !== "string"
+    ) {
+      return res.status(400).json({
+        error: true,
+        code: "INVALID_REQUEST",
+        message:
+          "Envía una señal de feedback: 'thumbs_up', 'thumbs_down', 'rating' o 'comment'",
+      });
+    }
+
+    if (
+      (comment && comment.length > 1000) ||
+      (query && query.length > 1000) ||
+      (response && response.length > 10000)
+    ) {
+      return res.status(400).json({
+        error: true,
+        code: "FEEDBACK_TOO_LONG",
+        message:
+          "El comentario o la consulta exceden 1000 caracteres o la respuesta excede 10000 caracteres",
+      });
+    }
+
+    const feedback = await metricsRepository.recordFeedback({
+      sessionId,
+      messageId,
+      userId: effectiveUserId,
+      route,
+      type: reaction ? "thumbs" : isRating ? "rating" : undefined,
+      reaction,
+      score,
+      helpful,
+      resolved,
+      category,
+      comment,
+      query,
+      response,
+      tags,
+    });
+
+    return res.status(201).json({
+      message: "Feedback registrado correctamente",
+      data: feedback,
+    });
+  } catch (error) {
+    logger.error("Error en POST /api/chat/feedback", {
+      error: (error as Error).message,
+    });
+    return res.status(500).json({
+      error: true,
+      code: "INTERNAL_ERROR",
+      message: "Error registrando feedback",
+    });
+  }
+};
+
+app.post("/api/chat/feedback", chatFeedbackHandler);
+app.post("/api/chat/:sessionId/feedback", chatFeedbackHandler);
 
 // ============================================
 // FAQ ENDPOINTS (Banco de preguntas)
@@ -1020,6 +1311,7 @@ app.post("/api/gpt/chat", chatLimiter, async (req: Request, res: Response) => {
     await ensureSessionMetricsSafe(activeSessionId, activeUserId);
     const history = await chatRepository.getHistory(activeSessionId, 10);
     const startedAt = Date.now();
+    const responseMessageId = randomUUID();
 
     // Procesar con GPT Agent
     const result = await gptAgentService.processQuery(trimmedMessage, {
@@ -1048,6 +1340,8 @@ app.post("/api/gpt/chat", chatLimiter, async (req: Request, res: Response) => {
     res.json({
       sessionId: activeSessionId,
       userId: activeUserId,
+      messageId: responseMessageId,
+      shouldPromptRating: await shouldPromptRatingSafe(activeSessionId),
       response: result.response,
     });
   } catch (error) {
@@ -1183,6 +1477,7 @@ app.post(
 
       // Guardar en MongoDB
       const saved = await pepRepository.upsert(pepProfile);
+      await invalidateChatResponseCacheSafe();
 
       logger.info("PEP guardado", {
         programaId,
@@ -1280,6 +1575,7 @@ app.delete(
       }
 
       logger.info("PEP eliminado", { programaId });
+      await invalidateChatResponseCacheSafe();
 
       res.json({
         message: "PEP eliminado correctamente",
@@ -1478,6 +1774,7 @@ app.post(
         answer,
         source,
       });
+      await invalidateChatResponseCacheSafe();
 
       res.status(201).json({
         message: "FAQ creada correctamente",
@@ -1530,6 +1827,7 @@ app.patch(
         source,
         isActive,
       });
+      await invalidateChatResponseCacheSafe();
 
       res.json({
         message: "FAQ actualizada correctamente",
@@ -1577,6 +1875,7 @@ app.delete(
       const { id } = req.params;
       const safeId = Array.isArray(id) ? id[0] : id;
       await faqKbAdminService.deleteEntry(safeId);
+      await invalidateChatResponseCacheSafe();
       res.status(204).send();
     } catch (error) {
       const message = (error as Error).message;
@@ -1629,13 +1928,41 @@ app.get(
 // Listar archivos en el Vector Store
 app.get(
   "/api/admin/vector-store/files",
-  async (_req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     try {
-      const files = await gptVectorStoreService.listFiles();
-      res.json({
-        data: files,
-        total: files.length,
+      const limitRaw = req.query.limit;
+      const parsedLimit =
+        typeof limitRaw === "string" ? Number(limitRaw) : 20;
+      if (
+        (limitRaw !== undefined &&
+          (typeof limitRaw !== "string" ||
+            !Number.isInteger(parsedLimit) ||
+            parsedLimit < 1))
+      ) {
+        return res.status(400).json({
+          error: true,
+          code: "INVALID_REQUEST",
+          message: "El parámetro limit debe ser un entero positivo.",
+        });
+      }
+
+      const afterRaw = req.query.after;
+      if (afterRaw !== undefined && typeof afterRaw !== "string") {
+        return res.status(400).json({
+          error: true,
+          code: "INVALID_REQUEST",
+          message: "El parámetro after debe ser un cursor de texto.",
+        });
+      }
+
+      const page = await gptVectorStoreService.listFiles({
+        limit: Math.min(parsedLimit, 100),
+        after:
+          typeof afterRaw === "string" && afterRaw.trim()
+            ? afterRaw.trim()
+            : undefined,
       });
+      res.json(page);
     } catch (error) {
       logger.error("Error en GET /api/admin/vector-store/files", {
         error: (error as Error).message,
@@ -1683,17 +2010,23 @@ app.post(
         ...(academicLevel ? { academic_level: academicLevel } : {}),
       };
 
-      const fileObject = await gptVectorStoreService.uploadAndPoll(
+      const ingestionResult = await documentIngestionService.uploadAndPoll(
         req.file.buffer,
         req.file.originalname,
+        req.file.mimetype,
         Object.keys(attributes).length > 0 ? { attributes } : undefined,
       );
+      await invalidateChatResponseCacheSafe();
 
       res.status(201).json({
-        message: "Archivo subido y procesado correctamente.",
+        message:
+          ingestionResult.processingMethod === "textract-ocr"
+            ? "PDF convertido a Markdown con OCR y procesado correctamente."
+            : "Archivo subido y procesado correctamente.",
         kind: kind || undefined,
         academicLevel: academicLevel || undefined,
-        data: fileObject,
+        processingMethod: ingestionResult.processingMethod,
+        data: ingestionResult.file,
       });
     } catch (error) {
       const errorMessage =
@@ -1718,6 +2051,7 @@ app.delete(
       const { fileId } = req.params;
       const id = Array.isArray(fileId) ? fileId[0] : fileId;
       await gptVectorStoreService.deleteFile(id);
+      await invalidateChatResponseCacheSafe();
       res.status(204).send();
     } catch (error) {
       logger.error("Error en DELETE /api/admin/vector-store/files/:fileId", {
@@ -1764,10 +2098,11 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
 
 async function startServer() {
   try {
-    console.log("\n🚀 Iniciando UConnect API Server...\n");
+    console.log("\n🚀 Iniciando CORI API Server...\n");
 
     // Inicializar conexión a MongoDB para repositorios de chat/FAQ.
     await database.connect();
+    await pepUploadService.recoverInterruptedUploads();
 
     // Iniciar servidor HTTP
     app.listen(PORT, () => {
@@ -1806,7 +2141,7 @@ Admin:
   GET    /api/admin/vector-store/files - Listar documentos
   DELETE /api/admin/vector-store/files/:id - Eliminar documento
 
-CORS habilitado para: ${CORS_ORIGIN}
+CORS habilitado para: ${CORS_ORIGIN === false ? "deshabilitado" : CORS_ORIGIN}
       `);
     });
 

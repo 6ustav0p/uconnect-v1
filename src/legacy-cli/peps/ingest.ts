@@ -1,12 +1,12 @@
 import fs from "fs/promises";
 import path from "path";
-import { config } from "../config";
-import { database } from "../services";
-import { localDataService } from "../services/local-data.service";
+import { config } from "../../config";
+import { database } from "../../services";
+import { localDataService } from "../../services/local-data.service";
 import { ollamaService } from "../services/ollama.service";
-import { pepRepository } from "../services/pep.repository";
-import { logger, normalizeText, calculateSimilarity } from "../utils";
-import { PepProfile, ProgramaAcademico } from "../types";
+import { pepRepository } from "../../services/pep.repository";
+import { logger, normalizeText, calculateSimilarity } from "../../utils";
+import { PepProfile, ProgramaAcademico } from "../../types";
 
 const SUPPORTED_EXTENSIONS = new Set([".txt", ".md", ".json"]);
 

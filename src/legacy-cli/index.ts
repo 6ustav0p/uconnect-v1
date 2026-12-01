@@ -1,5 +1,5 @@
 import { chatbot } from "./chatbot";
-import { logger } from "./utils";
+import { logger } from "../utils";
 import * as readline from "readline";
 
 /**
@@ -8,7 +8,7 @@ import * as readline from "readline";
 async function main(): Promise<void> {
   console.log("\n🎓 ========================================");
   console.log("   UCONNECT - Universidad de Córdoba");
-  console.log("   Chatbot de Admisiones");
+  console.log("   CORI - Guía Universitaria");
   console.log("========================================\n");
 
   try {
@@ -62,7 +62,7 @@ async function main(): Promise<void> {
           const response = await chatbot.processMessage(sessionId, message);
           const duration = Date.now() - startTime;
 
-          console.log(`\n🤖 UConnect: ${response.message}`);
+          console.log(`\n🤖 CORI: ${response.message}`);
 
           if (response.sources.length > 0) {
             console.log(`   📚 Fuentes: ${response.sources.join(", ")}`);

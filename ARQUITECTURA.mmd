@@ -1,36 +1,47 @@
 flowchart LR
   user[Estudiante / Administrador]
 
-  subgraph deployment[Despliegue con Docker Compose]
-    web[Frontend web<br/>Repositorio independiente]
+  subgraph deployment[Despliegue productivo]
+    web[Frontend<br/>Repositorio independiente]
 
-    subgraph api[UConnect API<br/>Express + TypeScript]
-      http[API REST<br/>Chat · FAQ · Administración · Métricas]
-      auth[Autenticación administrativa<br/>Firebase]
-      chat[Orquestación de consultas<br/>FAQ → Datos locales o RAG]
-      docs[Gestión documental<br/>Carga y procesamiento con OpenAI]
-      persistence[Repositorios Mongoose]
-      localData[(Datos académicos JSON)]
+    subgraph api[Backend productivo<br/>Express + TypeScript]
+      http[API REST<br/>/api/chat · /api/admin/* · /api/health]
+      chat[Enrutamiento del chat<br/>FAQ → Cache → Local / RAG]
+      faq[FAQ Service / KB]
+      admin[Gestión de documentos y PEP]
+      auth[Autenticación admin<br/>Firebase Admin]
+      repositories[Repositorios Mongoose]
+      localData[(Catálogo académico<br/>JSON local)]
     end
 
-    mongo[(MongoDB<br/>Chats · Métricas · PEP)]
+    mongo[(MongoDB<br/>Chats · Cache · Métricas · PEP · Jobs)]
   end
 
-  openai[OpenAI<br/>Agente · LLM · Vector Store]
+  openai[OpenAI<br/>Agent + Vector Store]
+  s3[(AWS S3<br/>PDF original)]
+  textract[AWS Textract]
   firebase[Firebase Authentication]
 
   user -->|HTTPS| web
   web -->|REST /api| http
-
   http --> chat
   http --> auth
-  http --> docs
-  http --> persistence
-
+  http --> admin
+  http --> repositories
   auth -->|Valida token| firebase
-  chat -->|RAG y generación| openai
-  chat -->|Pensum y materias| localData
+  chat --> faq
+  chat -->|Cache de respuestas sin historial| mongo
+  chat -->|RAG search + generación| openai
+  chat -->|Pensum / programas| localData
+  repositories --> mongo
+  admin -->|Pre-signed upload| s3
+  admin -->|Extrae texto| textract
+  textract -->|Markdown PEP + atributos estructurados| openai
+  admin -->|Raw text, vectorStoreFileId, estado sync| mongo
+  admin -.->|Invalida respuestas cacheadas| mongo
 
-  docs -->|Carga, extracción y vectorización| openai
-
-  persistence --> mongo
+  subgraph legacy[CLI legado, fuera del backend productivo]
+    cli[legacy-cli<br/>Chatbot de consola / ingesta PEP]
+    ollama[Ollama]
+    cli --> ollama
+  end

@@ -9,6 +9,103 @@ export function normalizeText(text: string): string {
     .trim();
 }
 
+export function cleanExtractedDocumentText(text: string): string {
+  return text
+    .replace(/\u0000/g, "")
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+export function splitCompoundQuestion(message: string): string[] {
+  const normalizedMessage = normalizeText(message).replace(/¿/g, "").trim();
+  const parts = normalizedMessage
+    .split(
+      /[?;]+\s*(?=(?:y\s+)?(?:donde|como|cuando|cuanto|cual(?:es)?|que|quien|por\s+que|para\s+que|puedo|debo|necesito|hay|es)\b)|\s+(?:y|ademas|tambien)\s+(?=(?:donde|como|cuando|cuanto|cual(?:es)?|que|quien|por\s+que|para\s+que)\b)/,
+    )
+    .map((part) => part.replace(/^\s*(?:y|ademas|tambien)\s+/, "").trim())
+    .filter(Boolean);
+
+  return parts.length > 1 ? parts : [message];
+}
+
+export function isCompoundQuestion(message: string): boolean {
+  return splitCompoundQuestion(message).length > 1;
+}
+
+const INSTITUTIONAL_QUERY_SYNONYMS: Array<{
+  pattern: RegExp;
+  terms: string[];
+}> = [
+  {
+    pattern:
+      /\bpin\b|\bderechos?\s+de\s+inscripcion\b|\bpagos?\s+de\s+inscripcion\b|\binscripciones?\b/,
+    terms: ["PIN", "derecho de inscripción", "inscripción", "pago de inscripción"],
+  },
+  {
+    pattern:
+      /\bindios?\b|\bindigenas?\b|\bcomunidades?\s+indigenas?\b|\bcircunscripcion\s+especial\s+indigena\b/,
+    terms: [
+      "indígena",
+      "comunidades indígenas",
+      "circunscripción especial indígena",
+    ],
+  },
+  {
+    pattern:
+      /\bafros?\b|\bafrocolombian[oa]s?\b|\bafrodescendientes?\b|\bcomunidades?\s+afro\w*\b|\bpalenquer[oa]s?\b/,
+    terms: [
+      "comunidades afrocolombianas",
+      "personas afrodescendientes",
+      "cupos especiales",
+      "Acuerdo 062 de 2020",
+    ],
+  },
+  {
+    pattern:
+      /\bdesplazad[oa]s?\b|\bvictimas?\s+del\s+conflicto\s+armado\b|\bpoblacion\s+desplazada\b|\bcircunscripcion\s+especial\b/,
+    terms: [
+      "víctimas del conflicto armado",
+      "población desplazada",
+      "circunscripción especial",
+    ],
+  },
+  {
+    pattern:
+      /\bdeportistas?\b|\bartistas?\b|\bveteranos?\b|\bdiscapacidad(?:es)?\b|\braizales?\b|\brrom\b/,
+    terms: [
+      "cupos especiales",
+      "Acuerdo 062 de 2020",
+      "requisitos del grupo poblacional",
+    ],
+  },
+];
+
+export function expandInstitutionalQuery(query: string): string {
+  const normalizedQuery = normalizeText(query);
+  const equivalents = new Set<string>();
+
+  for (const group of INSTITUTIONAL_QUERY_SYNONYMS) {
+    if (group.pattern.test(normalizedQuery)) {
+      group.terms.forEach((term) => equivalents.add(term));
+    }
+  }
+
+  return equivalents.size > 0
+    ? `${query}\nTérminos equivalentes para búsqueda: ${[...equivalents].join("; ")}`
+    : query;
+}
+
+export function hasSpecialAdmissionIntent(query: string): boolean {
+  const normalizedQuery = normalizeText(query);
+  return /\bacuerdo\s*062\b|\bcupos?\s+especial(?:es)?\b|\bcircunscripcion(?:\s+especial)?\b|\bindios?\b|\bindigenas?\b|\bdesplazad[oa]s?\b|\bvictimas?\s+del\s+conflicto\b|\bafros?\b|\bafrocolombian[oa]s?\b|\bafrodescendientes?\b|\bcomunidades?\s+(?:afro\w*|indigenas?|palenquer\w*)\b|\bpalenquer[oa]s?\b|\braizales?\b|\brrom\b|\bdiscapacidad(?:es)?\b|\bdeportistas?\b|\bartistas?\b|\bveteranos?\b/i.test(
+    normalizedQuery,
+  );
+}
+
 /**
  * Normalización más agresiva para texto extraído con OCR (AWS Textract)
  * Remueve acentos, símbolos y normaliza espacios para búsqueda tolerante a errores
@@ -69,6 +166,104 @@ export function calculateSimilarity(str1: string, str2: string): number {
 
   const maxLength = Math.max(s1.length, s2.length);
   return 1 - matrix[s1.length][s2.length] / maxLength;
+}
+
+const INSTITUTIONAL_CORRECTION_TERMS = [
+  "inscripcion",
+  "matricula",
+  "pregrado",
+  "posgrado",
+  "sede",
+  "campus",
+  "facultad",
+  "programa",
+  "carrera",
+  "pensum",
+  "calendario",
+  "admision",
+  "requisito",
+  "oferta",
+  "cupo",
+  "medicina",
+  "semestre",
+  "puntaje",
+  "documento",
+  "convocatoria",
+];
+
+const VALID_INSTITUTIONAL_WORD_FORMS = new Set([
+  "inscripciones",
+  "matriculas",
+  "pregrados",
+  "posgrados",
+  "sedes",
+  "facultades",
+  "programas",
+  "carreras",
+  "calendarios",
+  "admisiones",
+  "requisitos",
+  "ofertas",
+  "cupos",
+  "semestres",
+  "puntajes",
+  "documentos",
+  "convocatorias",
+  "inscrito",
+  "inscrita",
+  "inscribir",
+  "inscribirse",
+]);
+
+export function findLikelyInstitutionalCorrection(
+  text: string,
+): { original: string; suggestion: string } | null {
+  const words = new Set(
+    normalizeForOCR(text)
+      .split(/\s+/)
+      .filter((word) => word.length >= 5),
+  );
+  let bestMatch:
+    | { original: string; suggestion: string; score: number }
+    | undefined;
+
+  for (const word of words) {
+    if (
+      VALID_INSTITUTIONAL_WORD_FORMS.has(word) ||
+      INSTITUTIONAL_CORRECTION_TERMS.includes(word)
+    ) {
+      continue;
+    }
+
+    const matches = INSTITUTIONAL_CORRECTION_TERMS.map((term) => ({
+      term,
+      score: calculateSimilarity(word, term),
+    }))
+      .filter((match) => match.term !== word && match.score >= 0.6)
+      .sort((left, right) => right.score - left.score);
+    const closest = matches[0];
+    if (
+      !closest ||
+      (matches[1] && closest.score - matches[1].score < 0.08)
+    ) {
+      continue;
+    }
+
+    if (!bestMatch || closest.score > bestMatch.score) {
+      bestMatch = {
+        original: word,
+        suggestion: closest.term,
+        score: closest.score,
+      };
+    }
+  }
+
+  return bestMatch
+    ? {
+        original: bestMatch.original,
+        suggestion: bestMatch.suggestion,
+      }
+    : null;
 }
 
 /**

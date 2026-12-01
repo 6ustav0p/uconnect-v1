@@ -28,13 +28,17 @@ type TrackConversationTurnInput = {
 
 type RecordFeedbackInput = {
   sessionId: string;
+  messageId?: string;
   userId?: string;
   route?: ConversationRoute;
   score?: number;
   helpful?: boolean;
+  reaction?: "thumbs_up" | "thumbs_down";
   resolved?: boolean;
   category?: FeedbackCategory;
   comment?: string;
+  query?: string;
+  response?: string;
   tags?: string[];
   type?: FeedbackType;
 };
@@ -324,7 +328,9 @@ export class MetricsRepository {
     const resolved = input.resolved ?? false;
     const route = normalizeRoute(input.route);
     const sentiment = sentimentFromScore(score);
-    const type = normalizeFeedbackType(input.score, input.helpful, input.comment);
+    const type =
+      input.type ||
+      normalizeFeedbackType(input.score, input.helpful, input.comment);
     const comment =
       typeof input.comment === "string" ? input.comment.trim() : undefined;
     const tags = Array.isArray(input.tags)
@@ -333,15 +339,19 @@ export class MetricsRepository {
 
     const feedback = await ChatFeedback.create({
       sessionId: input.sessionId,
+      messageId: input.messageId,
       userId: input.userId,
       route,
       type,
+      reaction: input.reaction,
       score,
       helpful,
       resolved,
       sentiment,
       category: input.category || "other",
       comment: comment || undefined,
+      query: input.query,
+      response: input.response,
       tags,
     });
 

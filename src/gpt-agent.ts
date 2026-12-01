@@ -17,7 +17,7 @@ async function main() {
   
   // Si hay argumentos, ejecutar modo single-query
   if (args.length > 0) {
-    console.log("🤖 UConnect GPT Agent");
+    console.log("🤖 CORI GPT Agent");
     console.log(`📝 Consulta: ${args}`);
     console.log("");
     
@@ -40,7 +40,7 @@ async function main() {
   }
   
   // Modo interactivo
-  console.log("🤖 UConnect GPT Agent - Modo Interactivo");
+  console.log("🤖 CORI GPT Agent - Modo Interactivo");
   console.log("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
   console.log("Escribe tus preguntas y presiona Enter.");
   console.log("Escribe 'salir' o 'exit' para terminar.");

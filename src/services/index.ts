@@ -1,6 +1,5 @@
 export { localDataService, LocalDataService } from "./local-data.service";
 export { academusoftService, AcademusoftService } from "./academusoft.service";
-export { ollamaService, OllamaService } from "./ollama.service";
 export { database } from "./database.service";
 export { chatRepository, ChatRepository } from "./chat.repository";
 export {
@@ -13,6 +12,10 @@ export { pepRepository, PepRepository } from "./pep.repository";
 export { pepParserService, PepParserService } from "./pep-parser.service";
 export { s3Service, S3Service } from "./s3.service";
 export { textractService, TextractService } from "./textract.service";
+export {
+  documentIngestionService,
+  DocumentIngestionService,
+} from "./document-ingestion.service";
 export { pepUploadService, PepUploadService } from "./pep-upload.service";
 export { gptAgentService, GptAgentService } from "./gpt-agent.service";
 export {

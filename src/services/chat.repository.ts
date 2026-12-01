@@ -1,110 +1,81 @@
-import { Chat, IChat, IChatMessage, CacheEntry, ICacheEntry } from "../models";
+import { Chat, IChat, CacheEntry, ICacheEntry } from "../models";
 import { config } from "../config";
 import { logger, generateCacheKey } from "../utils";
 import { ChatMessage, ChatbotResponse } from "../types";
 import { metricsRepository } from "./metrics.repository";
 
 export class ChatRepository {
+  private readonly sessions = new Map<
+    string,
+    { messages: ChatMessage[]; lastActivityAt: number }
+  >();
+  private readonly sessionIdleTTLms = 30 * 60 * 1000;
+  private readonly maxMessagesPerSession = 100;
+
   // ============================================
   // OPERACIONES DE CHAT
   // ============================================
 
   /**
-   * Obtiene o crea un chat por sessionId
+   * Crea una sesión en memoria sin persistir su historial en MongoDB.
    */
-  async getOrCreateChat(sessionId: string, userId?: string): Promise<IChat> {
-    let chat = await Chat.findOne({ sessionId });
-
-    if (!chat) {
-      chat = new Chat({
-        sessionId,
-        userId,
+  async getOrCreateChat(sessionId: string, _userId?: string): Promise<void> {
+    this.removeExpiredSessions();
+    if (!this.sessions.has(sessionId)) {
+      this.sessions.set(sessionId, {
         messages: [],
-        metadata: {
-          totalMessages: 0,
-          totalTokensInput: 0,
-          totalTokensOutput: 0,
-          lastActivity: new Date(),
-        },
+        lastActivityAt: Date.now(),
       });
-      await chat.save();
-      logger.debug("Nuevo chat creado", { sessionId });
-    } else if (userId && !chat.userId) {
-      chat.userId = userId;
-      await chat.save();
+      logger.debug("Nueva sesión efímera creada", { sessionId });
     }
-
-    return chat;
   }
 
   /**
-   * Agrega un mensaje al chat
+   * Agrega un mensaje solo a la sesión efímera en memoria.
    */
   async addMessage(
     sessionId: string,
     role: "user" | "assistant",
     content: string,
-    metadata?: {
+    _metadata?: {
       tokensUsed?: { input: number; output: number };
       intent?: string[];
       sources?: string[];
       processingTime?: number;
     },
-  ): Promise<IChat> {
-    const message: IChatMessage = {
+  ): Promise<void> {
+    await this.getOrCreateChat(sessionId);
+    const session = this.sessions.get(sessionId)!;
+    const message: ChatMessage = {
       role,
       content,
       timestamp: new Date(),
-      tokensUsed: metadata?.tokensUsed,
-      metadata: {
-        intent: metadata?.intent,
-        sources: metadata?.sources,
-        processingTime: metadata?.processingTime,
-      },
     };
-
-    const updateData: Record<string, unknown> = {
-      $push: { messages: message },
-      $inc: { "metadata.totalMessages": 1 },
-      $set: { "metadata.lastActivity": new Date() },
-    };
-
-    if (metadata?.tokensUsed) {
-      updateData.$inc = {
-        ...(updateData.$inc as object),
-        "metadata.totalTokensInput": metadata.tokensUsed.input,
-        "metadata.totalTokensOutput": metadata.tokensUsed.output,
-      };
+    session.messages.push(message);
+    if (session.messages.length > this.maxMessagesPerSession) {
+      session.messages.splice(
+        0,
+        session.messages.length - this.maxMessagesPerSession,
+      );
     }
-
-    const chat = await Chat.findOneAndUpdate({ sessionId }, updateData, {
-      returnDocument: "after",
-      upsert: true,
-    });
-
+    session.lastActivityAt = Date.now();
     logger.debug("Mensaje agregado al chat", { sessionId, role });
-    return chat!;
   }
 
   /**
-   * Obtiene el historial de mensajes
+   * Obtiene el historial activo en memoria; los mensajes nunca se recuperan de MongoDB.
    */
   async getHistory(sessionId: string, limit?: number): Promise<ChatMessage[]> {
-    const chat = await Chat.findOne({ sessionId });
+    this.removeExpiredSessions();
+    const session = this.sessions.get(sessionId);
+    if (!session) return [];
+    session.lastActivityAt = Date.now();
+    return limit ? session.messages.slice(-limit) : [...session.messages];
+  }
 
-    if (!chat) return [];
-
-    const messages = chat.messages.map((msg) => ({
-      role: msg.role,
-      content: msg.content,
-      timestamp: msg.timestamp,
-    }));
-
-    if (limit) {
-      return messages.slice(-limit);
-    }
-
-    return messages;
+  async deleteSession(sessionId: string): Promise<void> {
+    this.sessions.delete(sessionId);
+    await Chat.deleteOne({ sessionId });
   }
 
   /**
@@ -211,6 +182,12 @@ export class ChatRepository {
     return result.deletedCount;
   }
 
+  async invalidateCache(): Promise<number> {
+    const result = await CacheEntry.deleteMany({});
+    logger.info("Caché invalidado", { count: result.deletedCount });
+    return result.deletedCount;
+  }
+
   // ============================================
   // ESTADÍSTICAS
   // ============================================
@@ -229,18 +206,7 @@ export class ChatRepository {
       feedback: Awaited<ReturnType<typeof metricsRepository.getFeedbackSummary>>;
     };
   }> {
-    const [chatStats, cacheStats, usage, feedback] = await Promise.all([
-      Chat.aggregate([
-        {
-          $group: {
-            _id: null,
-            totalChats: { $sum: 1 },
-            totalMessages: { $sum: "$metadata.totalMessages" },
-            totalTokensInput: { $sum: "$metadata.totalTokensInput" },
-            totalTokensOutput: { $sum: "$metadata.totalTokensOutput" },
-          },
-        },
-      ]),
+    const [cacheStats, usage, feedback] = await Promise.all([
       CacheEntry.aggregate([
         {
           $group: {
@@ -254,18 +220,14 @@ export class ChatRepository {
       metricsRepository.getFeedbackSummary(),
     ]);
 
-    const chat = chatStats[0] || {
-      totalChats: 0,
-      totalMessages: 0,
-      totalTokensInput: 0,
-      totalTokensOutput: 0,
-    };
     const cache = cacheStats[0] || { count: 0, totalHits: 0 };
 
     return {
-      totalChats: chat.totalChats,
-      totalMessages: chat.totalMessages,
-      totalTokensUsed: chat.totalTokensInput + chat.totalTokensOutput,
+      totalChats: usage.totals.sessions,
+      totalMessages:
+        usage.totals.questions + usage.totals.assistantResponses,
+      totalTokensUsed:
+        usage.totals.totalTokensInput + usage.totals.totalTokensOutput,
       cacheEntries: cache.count,
       cacheHits: cache.totalHits,
       metrics: {
@@ -280,6 +242,14 @@ export class ChatRepository {
    */
   async getChatCount(): Promise<number> {
     return Chat.countDocuments();
+  }
+
+  private removeExpiredSessions(now = Date.now()): void {
+    for (const [sessionId, session] of this.sessions) {
+      if (now - session.lastActivityAt >= this.sessionIdleTTLms) {
+        this.sessions.delete(sessionId);
+      }
+    }
   }
 }
 

@@ -1,3 +1,12 @@
+import {
+  hasSpecialAdmissionIntent,
+  normalizeText,
+} from "../utils/text.utils";
+import {
+  isAcademicOfferingQuery,
+  isMedicineSpecialAdmissionQuery,
+} from "../utils/admission-intent.utils";
+
 /**
  * FAQ de Admisión Cacheadas
  * - featured: 3 preguntas siempre visibles
@@ -14,6 +23,192 @@ interface FAQItem {
 
 export const ADMISSIONS_REGISTRATION_URL =
   "https://unicordoba.edu.co/admisiones-y-registro/";
+export const ACADEMIC_CALENDAR_2027_URL =
+  "https://unicordoba.edu.co/wp-content/uploads/2026/10/calendario-academico-2027.pdf";
+export const ACADEMIC_OFFERING_2027_URL =
+  "https://unicordoba.edu.co/wp-content/uploads/2026/10/Acuerdo-046-2026.pdf";
+export const POSTGRADUATE_ACADEMIC_CALENDAR_2027_URL =
+  "https://unicordoba.edu.co/wp-content/uploads/2026/10/calendario-postgrados-20271.pdf";
+export const POSTGRADUATE_ACADEMIC_OFFERING_2027_URL =
+  "https://unicordoba.edu.co/wp-content/uploads/2026/10/oferta-postgrados-20271.pdf";
+export const SPECIAL_ADMISSION_AGREEMENT_DOWNLOAD_URL =
+  "https://repositorio.unicordoba.edu.co/bitstreams/0069eb64-ef68-4e3e-b25a-fb6678e8d9c5/download";
+export const SPECIAL_ADMISSION_AGREEMENT_REPOSITORY_URL =
+  "https://repositorio.unicordoba.edu.co/entities/publication/48f4f8d0-9115-4c3f-8fc0-448fac587d78";
+export const GENERAL_ADMISSION_AGREEMENT_URL =
+  "https://www.unicordoba.edu.co/wp-content/uploads/2021/01/acuerdo-011.pdf";
+export const MEDICINE_CUPOS_AGREEMENT_URL =
+  "https://unicordoba.edu.co/wp-content/uploads/2026/09/Acuerdo-N%C2%B0090-de-2026.pdf";
+export const OFFICIAL_ADMISSIONS_OFFICE =
+  "Oficina de Admisiones, Registro y Control";
+export const OFFICIAL_ADMISSIONS_EMAIL =
+  "admisionesyregistro@correo.unicordoba.edu.co";
+
+const PREGRADO_2027_I_REGISTRATION_START = Date.UTC(2026, 9, 15);
+const PREGRADO_2027_I_REGISTRATION_END = Date.UTC(2026, 10, 27);
+
+export function getPregradoRegistrationPeriodAnswer(
+  now: Date = new Date(),
+  registrationPeriod = "Del 15 de octubre al 27 de noviembre de 2026",
+): string {
+  const today = Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth(),
+    now.getUTCDate(),
+  );
+  const status =
+    today < PREGRADO_2027_I_REGISTRATION_START
+      ? "El periodo se abrirá el 15 de octubre de 2026."
+      : today <= PREGRADO_2027_I_REGISTRATION_END
+        ? "El periodo está abierto y cierra el 27 de noviembre de 2026."
+        : "Ese plazo ya cerró el 27 de noviembre de 2026.";
+
+  return `Para pregrado 2027-I, el calendario académico fijó la etapa «Inscripción y pago» ${registrationPeriod}. ${status} Para próximas convocatorias, verifica las fechas en el portal de la ${OFFICIAL_ADMISSIONS_OFFICE} (${ADMISSIONS_REGISTRATION_URL}) y en el [Calendario Académico 2027](${ACADEMIC_CALENDAR_2027_URL}).`;
+}
+
+function replaceAcademicLink(
+  answer: string,
+  sourceUrl: string,
+  label: string,
+  targetUrl: string,
+): string {
+  const escapedSourceUrl = sourceUrl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const markdownLink = new RegExp(
+    `\\[[^\\]]+\\]\\(${escapedSourceUrl}\\)`,
+    "g",
+  );
+  return answer
+    .replace(markdownLink, `[${label}](${targetUrl})`)
+    .split(sourceUrl)
+    .join(targetUrl);
+}
+
+export function ensureMandatoryAcademicLinks(
+  answer: string,
+  query: string,
+): string {
+  const normalizedQuery = normalizeText(query);
+  const isPostgraduateQuery =
+    /\bpos(?:t)?grados?\b|\bmaestrias?\b|\bdoctorados?\b|\bespecializacion(?:es)?\b|\bespecialidades?\b/.test(
+      normalizedQuery,
+    );
+  const calendarUrl = isPostgraduateQuery
+    ? POSTGRADUATE_ACADEMIC_CALENDAR_2027_URL
+    : ACADEMIC_CALENDAR_2027_URL;
+  const calendarLabel = isPostgraduateQuery
+    ? "Calendario Académico de Posgrados 2027-1"
+    : "Calendario Académico 2027";
+  const offeringUrl = isPostgraduateQuery
+    ? POSTGRADUATE_ACADEMIC_OFFERING_2027_URL
+    : ACADEMIC_OFFERING_2027_URL;
+  const offeringLabel = isPostgraduateQuery
+    ? "Oferta de Posgrados 2027-1"
+    : "Oferta Académica 2027-1";
+  const asksForOffering = isAcademicOfferingQuery(normalizedQuery);
+  let response = answer;
+  if (!asksForOffering) {
+    response = response
+      .replace(
+        /\n{2,}(?:ahora,\s*)?(?:en cuanto a\s+)?(?:la\s+)?oferta(?:\s+acad[eé]mica|\s+de\s+posgrados?)?[\s\S]*$/i,
+        "",
+      )
+      .replace(
+        /\s*(?:y\s+)?(?:el\s+)?\[[^\]]*(?:acuerdo[-\s]*046|oferta(?:\s+acad[eé]mica|\s+de\s+posgrados?))[\s\S]*?\]\([^)]*\)/gi,
+        "",
+      )
+      .replace(/\s+y\s*(?=[.,])/g, "")
+      .trim();
+  }
+  if (isPostgraduateQuery) {
+    response = replaceAcademicLink(
+      response,
+      ACADEMIC_CALENDAR_2027_URL,
+      calendarLabel,
+      calendarUrl,
+    );
+    response = replaceAcademicLink(
+      response,
+      ACADEMIC_OFFERING_2027_URL,
+      offeringLabel,
+      offeringUrl,
+    );
+  }
+
+  const links: string[] = [];
+  if (
+    isMedicineSpecialAdmissionQuery(normalizedQuery) &&
+    !response.includes(MEDICINE_CUPOS_AGREEMENT_URL)
+  ) {
+    links.push(
+      `[Acuerdo No. 090 de 2026 — cupos de Medicina](${MEDICINE_CUPOS_AGREEMENT_URL})`,
+    );
+  }
+
+  const mentionsAdmissionsOffice =
+    /oficina[\s\S]{0,40}admisiones|admisiones[\s\S]{0,40}registro/i.test(
+      answer,
+    );
+
+  if (
+    /\b(fechas?|cronogramas?|plazos?|calendario|periodo|semestre|cuando|hasta cuando|hasta que dia|que dia)\b/.test(
+      normalizedQuery,
+    ) &&
+    !response.includes(calendarUrl)
+  ) {
+    links.push(`[${calendarLabel}](${calendarUrl})`);
+  }
+
+  if (
+    asksForOffering &&
+    !response.includes(offeringUrl)
+  ) {
+    links.push(`[${offeringLabel}](${offeringUrl})`);
+  }
+
+  if (
+    mentionsAdmissionsOffice &&
+    !answer.includes(OFFICIAL_ADMISSIONS_EMAIL)
+  ) {
+    links.push(`Contacto: ${OFFICIAL_ADMISSIONS_EMAIL}`);
+  }
+
+  const mentionsSpecialAdmissionAgreement =
+    /\bacuerdo\s*(?:n[°º]\s*)?062\b/i.test(response);
+  if (
+    !isMedicineSpecialAdmissionQuery(normalizedQuery) &&
+    (hasSpecialAdmissionIntent(normalizedQuery) ||
+      mentionsSpecialAdmissionAgreement)
+  ) {
+    response = response.replace(
+      /\[([^\]]*acuerdo[^\]]*062[^\]]*)\]\(([^)]+)\)/gi,
+      (link, label: string, url: string) =>
+        url === SPECIAL_ADMISSION_AGREEMENT_DOWNLOAD_URL
+          ? link
+          : `[${label}](${SPECIAL_ADMISSION_AGREEMENT_DOWNLOAD_URL})`,
+    );
+    response = response.replace(
+      /\[([^\]]*(?:ficha|repositorio)[^\]]*acuerdo[^\]]*062[^\]]*)\]\(([^)]+)\)/gi,
+      (link, label: string, url: string) =>
+        url === SPECIAL_ADMISSION_AGREEMENT_REPOSITORY_URL
+          ? link
+          : `[${label}](${SPECIAL_ADMISSION_AGREEMENT_REPOSITORY_URL})`,
+    );
+    if (!response.includes(SPECIAL_ADMISSION_AGREEMENT_DOWNLOAD_URL)) {
+      links.push(
+        `[Descargar el Acuerdo 062 de 2020](${SPECIAL_ADMISSION_AGREEMENT_DOWNLOAD_URL})`,
+      );
+    }
+    if (!response.includes(SPECIAL_ADMISSION_AGREEMENT_REPOSITORY_URL)) {
+      links.push(
+        `[Consultar la ficha del Acuerdo 062 en el repositorio institucional](${SPECIAL_ADMISSION_AGREEMENT_REPOSITORY_URL})`,
+      );
+    }
+  }
+
+  return links.length > 0
+    ? `${response.trim()}\n\n${links.join("\n")}`
+    : response;
+}
 
 export const ADMISSION_FAQ: {
   featured: FAQItem[];
@@ -26,8 +221,7 @@ export const ADMISSION_FAQ: {
       category: "Inscripciones",
       question:
         "¿Cuándo se abren las inscripciones para los programas de pregrado?",
-      answer:
-        `Consulta las fechas vigentes de inscripción únicamente en el calendario académico oficial. El proceso se inicia desde el portal de Admisiones y Registro: ${ADMISSIONS_REGISTRATION_URL}`,
+      answer: `${getPregradoRegistrationPeriodAnswer()}\n\nSi necesitas orientación, escribe a ${OFFICIAL_ADMISSIONS_EMAIL}.`,
     },
     {
       id: "q2",
@@ -35,14 +229,14 @@ export const ADMISSION_FAQ: {
       question:
         "¿Dónde puedo realizar el proceso de inscripción a la Universidad de Córdoba?",
       answer:
-        `La inscripción se realiza de forma virtual desde el portal oficial de Admisiones y Registro: ${ADMISSIONS_REGISTRATION_URL}\n\nIngresa al enlace, selecciona la convocatoria y sigue las instrucciones del formulario. Usa únicamente los canales institucionales y no entregues tus datos a intermediarios.`,
+        `La inscripción se realiza de forma virtual desde el portal oficial de la ${OFFICIAL_ADMISSIONS_OFFICE}: ${ADMISSIONS_REGISTRATION_URL}\n\nIngresa al enlace, selecciona la convocatoria y sigue las instrucciones del formulario. Usa únicamente los canales institucionales y no entregues tus datos a intermediarios. Para orientación, contacta ${OFFICIAL_ADMISSIONS_EMAIL}.`,
     },
     {
       id: "q3",
       category: "Inscripciones",
       question: "¿Cuál es el valor del PIN o derecho de inscripción?",
       answer:
-        "Para la convocatoria de pregrado 2027-I, el PIN o derecho de inscripción tiene un valor de $175.100. Verifica siempre el valor publicado por la Universidad en la convocatoria vigente antes de realizar el pago.",
+        `Para la convocatoria de pregrado 2027-I, el PIN o derecho de inscripción tiene un valor de $175.100. Verifica siempre el valor publicado por la Universidad en la convocatoria vigente antes de realizar el pago. Para obtenerlo, inicia el formulario en el [portal oficial de inscripción](${ADMISSIONS_REGISTRATION_URL}); allí se genera el volante de liquidación con los medios de pago habilitados.`,
     },
   ],
 
@@ -52,7 +246,7 @@ export const ADMISSION_FAQ: {
       category: "Inscripciones",
       question: "¿Qué documentos necesito para realizar la inscripción?",
       answer:
-        `Debes cargar los documentos solicitados en la convocatoria vigente. Si te inscribes por una circunscripción o cupo especial, revisa los soportes adicionales exigidos para esa modalidad. Consulta la convocatoria e inicia el proceso en: ${ADMISSIONS_REGISTRATION_URL}`,
+        `Los documentos dependen de la convocatoria y modalidad. Si solicitas un cupo especial, revisa los soportes del grupo correspondiente en el Acuerdo 062 de 2020 y la convocatoria vigente; no puedo confirmar una lista sin identificar tu modalidad. Puedes iniciar el proceso en el portal de la ${OFFICIAL_ADMISSIONS_OFFICE}: ${ADMISSIONS_REGISTRATION_URL}\n\nPara orientación, escribe a ${OFFICIAL_ADMISSIONS_EMAIL}.`,
     },
     {
       id: "q5",
@@ -73,7 +267,7 @@ export const ADMISSION_FAQ: {
       category: "Resultados y Matrícula",
       question: "¿Dónde puedo consultar los resultados de admisión?",
       answer:
-        `Los resultados se consultan en el portal oficial de Admisiones y Registro. Revisa el calendario académico vigente para conocer la fecha de publicación: ${ADMISSIONS_REGISTRATION_URL}`,
+        `Los resultados se consultan en el portal de la ${OFFICIAL_ADMISSIONS_OFFICE}: ${ADMISSIONS_REGISTRATION_URL}. Revisa la fecha de publicación en el [Calendario Académico 2027](${ACADEMIC_CALENDAR_2027_URL}). Para orientación, escribe a ${OFFICIAL_ADMISSIONS_EMAIL}.`,
     },
     {
       id: "q26",
@@ -99,7 +293,7 @@ export const ADMISSION_FAQ: {
       question:
         "¿Qué debo hacer si cometí un error al diligenciar el formulario de inscripción?",
       answer:
-        `Si la convocatoria permite modificar los datos, utiliza la opción habilitada en el sistema con el token de inscripción. Si no tienes el token o no puedes realizar el cambio, contacta a Admisiones y Registro mediante los canales publicados en el portal oficial: ${ADMISSIONS_REGISTRATION_URL}`,
+        `Si la convocatoria permite modificar los datos, utiliza la opción habilitada en el sistema con el token de inscripción. Si no tienes el token o no puedes realizar el cambio, contacta a la ${OFFICIAL_ADMISSIONS_OFFICE} en ${OFFICIAL_ADMISSIONS_EMAIL}. Portal oficial: ${ADMISSIONS_REGISTRATION_URL}`,
     },
     {
       id: "q8",
@@ -123,7 +317,7 @@ export const ADMISSION_FAQ: {
       question:
         "¿Existen cupos especiales para comunidades indígenas, afrodescendientes o víctimas del conflicto?",
       answer:
-        "Pueden existir cupos o modalidades especiales regulados por la normativa institucional, como el Acuerdo 062 de 2020. Verifica en cada convocatoria los grupos habilitados, los requisitos y los documentos exigidos.",
+        `Los cupos y modalidades especiales están regulados por el Acuerdo 062 de 2020. Los grupos habilitados, requisitos y documentos deben verificarse en el texto del Acuerdo y en la convocatoria vigente. Para orientación, contacta ${OFFICIAL_ADMISSIONS_OFFICE}: ${OFFICIAL_ADMISSIONS_EMAIL}.\n\n[Descargar el Acuerdo 062 de 2020](${SPECIAL_ADMISSION_AGREEMENT_DOWNLOAD_URL})\n[Consultar la ficha del Acuerdo 062 en el repositorio institucional](${SPECIAL_ADMISSION_AGREEMENT_REPOSITORY_URL})`,
     },
     {
       id: "q15",
@@ -153,7 +347,7 @@ export const ADMISSION_FAQ: {
       category: "Resultados y Matrícula",
       question: "¿Puedo aplazar mi ingreso si fui admitido?",
       answer:
-        "La posibilidad de aplazar el ingreso depende de la normativa y de las condiciones de la convocatoria vigente. Solicita orientación a Admisiones y Registro antes de que termine el plazo de matrícula.",
+        `La posibilidad de aplazar el ingreso depende de la normativa y de las condiciones de la convocatoria vigente. Revisa el Acuerdo o Resolución aplicable y el plazo en el [Calendario Académico 2027](${ACADEMIC_CALENDAR_2027_URL}); para orientación, escribe a ${OFFICIAL_ADMISSIONS_EMAIL}.`,
     },
     {
       id: "q19",
@@ -200,11 +394,106 @@ export function getRegistrationCostAnswer(): string {
   );
 }
 
+export function getRegistrationCostAndPurchaseAnswer(): string {
+  return getRegistrationCostAnswer();
+}
+
 export function getRegistrationPortalAnswer(): string {
   return (
-    "La inscripción se realiza de forma virtual en el portal oficial de Admisiones y Registro:\n\n" +
+    `La inscripción se realiza de forma virtual en el portal oficial de la ${OFFICIAL_ADMISSIONS_OFFICE}:\n\n` +
     `[Ir al portal de inscripción](${ADMISSIONS_REGISTRATION_URL})\n\n` +
-    "Selecciona la convocatoria correspondiente y sigue las instrucciones del formulario. Usa únicamente los canales institucionales."
+    `Selecciona la convocatoria correspondiente y sigue las instrucciones del formulario. Usa únicamente los canales institucionales. Para orientación, escribe a ${OFFICIAL_ADMISSIONS_EMAIL}.`
+  );
+}
+
+export function getRegistrationStepsAnswer(): string {
+  return (
+    `Para inscribirte a pregrado:\n` +
+    `1. Ingresa al [portal oficial de la ${OFFICIAL_ADMISSIONS_OFFICE}](${ADMISSIONS_REGISTRATION_URL}) y selecciona la convocatoria.\n` +
+    "2. Completa el formulario y carga los documentos que solicite esa convocatoria.\n" +
+    "3. Paga en línea o genera el volante y paga por uno de los medios habilitados.\n" +
+    "4. Verifica en el sistema que el estado de tu solicitud figure como «Inscrito».\n\n" +
+    `Consulta las fechas en el [Calendario Académico 2027](${ACADEMIC_CALENDAR_2027_URL}). Para orientación, escribe a ${OFFICIAL_ADMISSIONS_EMAIL}.`
+  );
+}
+
+export function getGeneralAdmissionRequirementsAnswer(): string {
+  return (
+    "Para la admisión regular a pregrado, los requisitos generales son:\n" +
+    "- Ser bachiller.\n" +
+    "- Haber presentado las Pruebas Saber 11.\n" +
+    "- Completar el formulario, aportar los documentos solicitados para la convocatoria y pagar los derechos de inscripción dentro del plazo.\n\n" +
+    "La inscripción solo queda completa cuando el sistema confirma el estado «Inscrito». Algunos programas o modalidades pueden tener condiciones adicionales; verifica la convocatoria vigente.\n\n" +
+    `[Consulta el portal oficial de la ${OFFICIAL_ADMISSIONS_OFFICE}](${ADMISSIONS_REGISTRATION_URL}) y el [Acuerdo 011 de 2017 sobre selección y admisión](${GENERAL_ADMISSION_AGREEMENT_URL}).`
+  );
+}
+
+export function getEthnicAdmissionProcessAnswer(query: string): string {
+  const normalizedQuery = normalizeText(query);
+  const group = /\bindigena\b/.test(normalizedQuery)
+    ? "comunidades indígenas"
+    : /\bpalenquer/.test(normalizedQuery)
+      ? "comunidades palenqueras"
+      : /\braizal/.test(normalizedQuery)
+        ? "comunidades raizales"
+        : /\brrom\b/.test(normalizedQuery)
+          ? "pueblo Rrom"
+          : "comunidades afrodescendientes";
+
+  return (
+    `Para postularte por la circunscripción especial de ${group}, revisa el Acuerdo 062 de 2020 y la convocatoria vigente. El proceso requiere el aval o acreditación de la autoridad o representante competente de la comunidad; la autoridad correspondiente remite a Admisiones la relación de aspirantes y los soportes en las fechas establecidas.\n\n` +
+    "También debes cumplir las condiciones generales de admisión, haber presentado Saber 11 y pagar los derechos de inscripción. Los documentos y su formato exacto dependen de la convocatoria; confírmalos antes de enviar la solicitud.\n\n" +
+    `[Portal de inscripción](${ADMISSIONS_REGISTRATION_URL}) · [Descargar el Acuerdo 062 de 2020](${SPECIAL_ADMISSION_AGREEMENT_DOWNLOAD_URL}) · [Ficha en el repositorio institucional](${SPECIAL_ADMISSION_AGREEMENT_REPOSITORY_URL})\n\n` +
+    `Si necesitas confirmar un soporte, consulta a la ${OFFICIAL_ADMISSIONS_OFFICE}: ${OFFICIAL_ADMISSIONS_EMAIL}.`
+  );
+}
+
+export function getEthnicAdmissionBenefitAnswer(query: string): string {
+  const normalizedQuery = normalizeText(query);
+  const groups: Array<{ singular: string; plural: string }> = [];
+  if (/\bindigena\b/.test(normalizedQuery)) {
+    groups.push({ singular: "indígena", plural: "indígenas" });
+  }
+  if (/\bafro\w*/.test(normalizedQuery)) {
+    groups.push({
+      singular: "afrodescendiente",
+      plural: "afrodescendientes",
+    });
+  }
+  if (/\bpalenquer\w*/.test(normalizedQuery)) {
+    groups.push({ singular: "palenquera", plural: "palenqueras" });
+  }
+  if (/\braizal\w*/.test(normalizedQuery)) {
+    groups.push({ singular: "raizal", plural: "raizales" });
+  }
+  if (/\brrom\b/.test(normalizedQuery)) {
+    groups.push({ singular: "Rrom", plural: "Rrom" });
+  }
+  const pluralGroupNames = groups.map((group) => group.plural);
+  const pluralGroupLabel =
+    pluralGroupNames.length > 1
+      ? `${pluralGroupNames.slice(0, -1).join(", ")} y ${pluralGroupNames[pluralGroupNames.length - 1]}`
+      : pluralGroupNames[0];
+  const groupDescription =
+    groups.length > 1
+      ? `las comunidades ${pluralGroupLabel}`
+      : groups.length === 1
+        ? `la comunidad ${groups[0].singular}`
+        : "las comunidades reconocidas en el Acuerdo 062";
+
+  return (
+    `El Acuerdo 062 de 2020 contempla para ${groupDescription} un cupo semestral por programa de pregrado y la exoneración del pago de matrícula para un aspirante de cada población, sujeto al proceso oficial de selección. No es un beneficio automático: se aplica a quienes ingresan por esa circunscripción y cumplen las condiciones vigentes.\n\n` +
+    "Para comunidades afrodescendientes o palenqueras, la acreditación debe provenir de la autoridad o representante competente de la comunidad. Los soportes, criterios y plazos exactos deben verificarse en la convocatoria vigente.\n\n" +
+    `[Descargar el Acuerdo 062 de 2020](${SPECIAL_ADMISSION_AGREEMENT_DOWNLOAD_URL}) · [Consultar la ficha en el repositorio institucional](${SPECIAL_ADMISSION_AGREEMENT_REPOSITORY_URL})\n\n` +
+    `Para confirmar el trámite, consulta a la ${OFFICIAL_ADMISSIONS_OFFICE}: ${OFFICIAL_ADMISSIONS_EMAIL}.`
+  );
+}
+
+export function getRegistrationSupportAnswer(): string {
+  return (
+    `Si tienes un problema con tu inscripción, repórtalo a la ${OFFICIAL_ADMISSIONS_OFFICE} escribiendo a ${OFFICIAL_ADMISSIONS_EMAIL}. ` +
+    "Indica el programa, la convocatoria, qué estabas intentando hacer y el mensaje de error; no incluyas contraseñas ni códigos de acceso.\n\n" +
+    `Si necesitas volver al trámite, usa el [portal oficial de inscripción](${ADMISSIONS_REGISTRATION_URL}).`
   );
 }
 
