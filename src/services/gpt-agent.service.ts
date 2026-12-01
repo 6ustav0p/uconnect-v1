@@ -20,13 +20,14 @@ import {
   isCompoundQuestion,
   isRegistrationPurchaseQuery,
   isRegistrationStepsQuery,
+  isStudentProcedureQuery,
   logger,
   normalizeText,
   splitCompoundQuestion,
 } from "../utils";
 import { config } from "../config";
 import { LocalDataService } from "./local-data.service";
-import { ChatMessage } from "../types";
+import { ChatMessage, MateriaPensum } from "../types";
 import {
   AdmissionArea,
   AdmissionPeriod,
@@ -37,6 +38,7 @@ import {
   getAdmissionWeights,
   normalizeAdmissionProgram,
 } from "../data/admission-scoring";
+import { parsePensumMarkdown } from "./pensum-markdown.service";
 import {
   ADMISSIONS_REGISTRATION_URL,
   ACADEMIC_CALENDAR_2027_URL,
@@ -92,6 +94,9 @@ const DETAIL_QUERY_MAX_RESULTS = 14;
 const COMPLETE_OFFERING_MAX_RESULTS = 50;
 
 const localData = new LocalDataService();
+type CompletePensum = NonNullable<
+  ReturnType<LocalDataService["getPensumCompleto"]>
+>;
 
 const admissionScoreTool = tool({
   name: "calcular_puntaje_ponderado",
@@ -887,8 +892,9 @@ function findProgramForPensumQuery(
 function buildProgramStudyContext(
   query: string,
   programName: string,
+  sourcePensum: CompletePensum | null = localData.getPensumCompleto(programName),
 ): string | null {
-  const pensum = localData.getPensumCompleto(programName);
+  const pensum = sourcePensum;
   if (!pensum) return null;
 
   const normalizedQuery = normalizeText(query);
@@ -902,6 +908,13 @@ function buildProgramStudyContext(
     lines.push(
       `**Duración registrada:** ${Object.keys(pensum.semestres).length} semestres.`,
     );
+  }
+
+  if (
+    asksSubjects &&
+    pensum.creditosTotales !== "NO ESPECIFICADO"
+  ) {
+    lines.push(`**Créditos totales del pensum:** ${pensum.creditosTotales}.`);
   }
 
   if (asksSubjects) {
@@ -928,6 +941,116 @@ function buildProgramStudyContext(
   }
 
   return asksDuration || asksSubjects ? lines.join("\n") : null;
+}
+
+function getCompletePensumFromRecords(
+  records: MateriaPensum[],
+  programName: string,
+  requestedCampus?: string,
+): CompletePensum | null {
+  const matchingRecords = records.filter(
+    (record) => normalizeText(record.programa) === normalizeText(programName),
+  );
+  const groupedRecords = new Map<string, MateriaPensum[]>();
+
+  for (const record of matchingRecords) {
+    const key = [
+      normalizeText(record.unid_nombre),
+      normalizeText(record.jornada),
+      normalizeText(record.pensum),
+    ].join("|");
+    const group = groupedRecords.get(key) || [];
+    group.push(record);
+    groupedRecords.set(key, group);
+  }
+
+  const requestedCampusName = requestedCampus
+    ? normalizeText(requestedCampus)
+    : undefined;
+  const completePensums = [...groupedRecords.values()]
+    .filter(
+      (group) =>
+        !requestedCampusName ||
+        normalizeText(group[0].unid_nombre).includes(requestedCampusName),
+    )
+    .map((group) => {
+      const semestres: Record<string, MateriaPensum[]> = {};
+      const uniqueSubjects = new Map<string, MateriaPensum>();
+
+      for (const subject of group) {
+        semestres[subject.semestre] ||= [];
+        semestres[subject.semestre].push(subject);
+        uniqueSubjects.set(
+          `${subject.semestre}|${subject.codigo_materia}|${normalizeText(subject.materia)}`,
+          subject,
+        );
+      }
+
+      const semesters = Object.keys(semestres)
+        .map(Number)
+        .sort((left, right) => left - right);
+      const expectedCredits = Number.parseInt(
+        group[0].numero_de_creditos_pensum,
+        10,
+      );
+      const recordedCredits = [...uniqueSubjects.values()].reduce(
+        (total, subject) => {
+          const credits = Number.parseInt(subject.creditos, 10);
+          return Number.isFinite(credits) ? total + credits : total;
+        },
+        0,
+      );
+      const isComplete =
+        Number.isFinite(expectedCredits) &&
+        expectedCredits > 0 &&
+        expectedCredits === recordedCredits &&
+        semesters.length > 0 &&
+        semesters.every((semester, index) => semester === index + 1);
+
+      return {
+        isComplete,
+        semesterCount: semesters.length,
+        courseCount: uniqueSubjects.size,
+        pensum: {
+          programa: group[0].programa,
+          jornada: group[0].jornada,
+          pensum: group[0].pensum,
+          creditosTotales: group[0].numero_de_creditos_pensum,
+          semestres,
+        },
+      };
+    })
+    .filter((candidate) => candidate.isComplete)
+    .sort(
+      (left, right) =>
+        right.semesterCount - left.semesterCount ||
+        right.courseCount - left.courseCount,
+    );
+
+  return completePensums[0]?.pensum || null;
+}
+
+function extractStudentName(messages: string[]): string | undefined {
+  const conversation = messages.join("\n");
+  const match =
+    conversation.match(/\bme llamo\s+([\p{L}][\p{L}'-]*)/iu) ||
+    conversation.match(
+      /\bsoy\s+(?!de\b|estudiante\b|aspirante\b)([\p{L}][\p{L}'-]*)/iu,
+    );
+  return match?.[1];
+}
+
+function formatProgramDisplayName(programName: string): string {
+  const smallWords = new Set(["de", "del", "la", "las", "los", "y", "en", "con"]);
+  return programName
+    .toLocaleLowerCase("es-CO")
+    .split(/\s+/)
+    .map((word, index) =>
+      index > 0 && smallWords.has(word)
+        ? word
+        : `${word.charAt(0).toLocaleUpperCase("es-CO")}${word.slice(1)}`,
+    )
+    .join(" ");
 }
 
 // Keywords that indicate the student is asking about a program's PEP
@@ -1090,6 +1213,7 @@ function isImplicitPensumQuery(
   contextualSearchQuery: string,
   history: ChatMessage[],
 ): boolean {
+  if (isStudentProcedureQuery(message)) return false;
   if (PENSUM_KEYWORDS.test(message)) return true;
   if (!IMPLICIT_PENSUM_FOLLOWUP.test(message)) return false;
 
@@ -1193,6 +1317,7 @@ export class GptAgentService {
   private client: OpenAI;
   private agent: Agent;
   private config: GptAgentConfig;
+  private completePensumCache = new Map<string, CompletePensum>();
 
   constructor(config: Partial<GptAgentConfig> = {}) {
     this.config = { ...DEFAULT_CONFIG, ...config };
@@ -1302,11 +1427,76 @@ Tu objetivo es ayudar a estudiantes con información verificable de los document
   /**
    * Procesa una consulta usando datos locales + GPT para formatear (pensum/materias)
    */
-  private processWithLocalPensum(pensumContext: string): GptQueryResult {
+  private processWithLocalPensum(
+    pensumContext: string,
+    source: { id: string; filename: string } = {
+      id: "local",
+      filename: "pensum_pregrado.md",
+    },
+  ): GptQueryResult {
     return {
       response: pensumContext,
-      documents: [{ id: "local", filename: "pensum_pregrado.md", score: 1 }],
+      documents: [{ ...source, score: 1 }],
     };
+  }
+
+  private async retrieveCompletePensum(
+    programName: string,
+    query: string,
+  ): Promise<{ pensum: CompletePensum; fileId: string } | null> {
+    const academicLevel = POSGRADO_KEYWORDS.test(programName)
+      ? "posgrado"
+      : "pregrado";
+    const filename = `pensum_${academicLevel}.md`;
+    const search = await this.client.vectorStores.search(
+      this.config.vectorStoreId,
+      {
+        query: `Pensum completo de ${programName}: plan de estudios, todos los semestres, materias, asignaturas y créditos`,
+        max_num_results: 8,
+        filters: {
+          type: "and",
+          filters: [
+            { type: "eq", key: "kind", value: "pensum_data" },
+            { type: "eq", key: "academic_level", value: academicLevel },
+          ],
+        },
+      },
+    );
+    const file = search.data.find(
+      (result) => normalizeText(result.filename || "") === normalizeText(filename),
+    );
+    if (!file) return null;
+
+    const requestedCampus = localData.getSedes().find((campus) =>
+      normalizeText(query).includes(normalizeText(campus)),
+    );
+    const cacheKey = [
+      file.file_id,
+      normalizeText(programName),
+      requestedCampus ? normalizeText(requestedCampus) : "",
+    ].join("|");
+    const cachedPensum = this.completePensumCache.get(cacheKey);
+    if (cachedPensum) {
+      return { pensum: cachedPensum, fileId: file.file_id };
+    }
+
+    const content = await this.client.vectorStores.files.content(
+      this.config.vectorStoreId,
+      file.file_id,
+    );
+    const markdown = content.data
+      .map((item) => item.text || "")
+      .join("\n");
+    const records = parsePensumMarkdown(markdown, academicLevel);
+    const pensum = getCompletePensumFromRecords(
+      records,
+      programName,
+      requestedCampus,
+    );
+    if (!pensum) return null;
+
+    this.completePensumCache.set(cacheKey, pensum);
+    return { pensum, fileId: file.file_id };
   }
 
   private async searchPregradoRegistrationPeriod(
@@ -1465,19 +1655,66 @@ Tu objetivo es ayudar a estudiantes con información verificable de los document
     return null;
   }
 
+  private buildStudyInterestResponse(
+    message: string,
+    history: ChatMessage[],
+  ): GptQueryResult | null {
+    if (
+      !/\b(?:me interesa|quiero|quisiera|me gustaria|estoy pensando en)\b[\s\S]{0,80}\b(?:estudiar|ingresar)\b/.test(
+        normalizeText(message),
+      )
+    ) {
+      return null;
+    }
+
+    const program = localData.findProgramInQuery(message);
+    if (!program) return null;
+
+    const name = extractStudentName([
+      ...history
+        .filter((entry) => entry.role === "user")
+        .map((entry) => entry.content),
+      message,
+    ]);
+    const programName = formatProgramDisplayName(program.prog_nombre);
+
+    return {
+      response: `${name ? `¡Mucho gusto, ${name}!` : "¡Qué bueno que te interese!"} **${programName}**. Puedo ayudarte con su duración, el pensum, las sedes y el proceso de admisión. ¿Qué te gustaría conocer primero?`,
+      documents: [
+        {
+          id: "local",
+          filename: "programas_academicos_api.json",
+          score: 1,
+        },
+      ],
+    };
+  }
+
   /**
    * Procesa preguntas generales sin documentos relevantes.
    */
   private async processGeneralQuery(
     message: string,
   ): Promise<GptQueryResult> {
-    const normalizedMessage = normalizeText(message).replace(
-      /[¿?¡!.,;:]/g,
-      "",
-    );
-    if (/^(hola|buenas(?: dias| tardes| noches)?|gracias|muchas gracias)$/.test(normalizedMessage)) {
+    const normalizedMessage = normalizeText(message)
+      .replace(/[¿?¡!.,;:]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const simpleGreeting =
+      /^(?:hola|buenas(?: dias| tardes| noches)?)(?:\s+(?:me llamo|soy)\s+[\p{L}][\p{L}'-]*)?$/u.test(
+        normalizedMessage,
+      );
+    if (simpleGreeting) {
+      const name = extractStudentName([message]);
       return {
-        response: "¡Hola! Soy CORI, guía universitaria de la Universidad de Córdoba. ¿Qué información académica o trámite quieres consultar?",
+        response: `¡Hola${name ? `, ${name}` : ""}! Soy CORI, guía universitaria de la Universidad de Córdoba. ¿Qué información académica o trámite quieres consultar?`,
+        documents: [],
+      };
+    }
+
+    if (/^(gracias|muchas gracias)$/.test(normalizedMessage)) {
+      return {
+        response: "¡Con gusto! Me alegra poder ayudarte.",
         documents: [],
       };
     }
@@ -1498,7 +1735,7 @@ Tu objetivo es ayudar a estudiantes con información verificable de los document
     }
 
     return {
-      response: `No encontré información verificable sobre «${message.trim()}» en los documentos institucionales disponibles. Prefiero no inventar una respuesta; puedes precisar el programa, la sede o el trámite que quieres consultar.`,
+      response: `No tengo una fuente confiable para responder «${message.trim()}», así que prefiero no inventar. Si te refieres a un programa o trámite de la Universidad de Córdoba, cuéntame un poco más y lo reviso.`,
       documents: [],
     };
   }
@@ -1540,6 +1777,12 @@ Tu objetivo es ayudar a estudiantes con información verificable de los document
             ],
           };
         }
+
+        const studyInterestResponse = this.buildStudyInterestResponse(
+          message,
+          history,
+        );
+        if (studyInterestResponse) return studyInterestResponse;
 
         const previousUserMessage = [...history]
           .reverse()
@@ -1726,6 +1969,7 @@ Tu objetivo es ayudar a estudiantes con información verificable de los document
 
         const studyQuestionParts = splitCompoundQuestion(message);
         const isFocusedStudyQuery =
+          !isStudentProcedureQuery(message) &&
           (DURATION_QUERY.test(normalizeText(message)) ||
             PENSUM_SUBJECT_QUERY.test(normalizeText(message))) &&
           studyQuestionParts.every(
@@ -1746,15 +1990,52 @@ Tu objetivo es ayudar a estudiantes con información verificable de los document
             };
           }
 
-          const studyContext = buildProgramStudyContext(message, programName);
+          const localPensum = localData.getPensumCompleto(programName);
+          const requestedSemester = extractSemestre(message);
+          const completeLocalPensum = getCompletePensumFromRecords(
+            localData.getMaterias(programName),
+            programName,
+          );
+          const localCanAnswer =
+            Boolean(completeLocalPensum) ||
+            Boolean(
+              requestedSemester &&
+                !DURATION_QUERY.test(normalizeText(message)) &&
+                localPensum?.semestres[requestedSemester]?.length,
+            );
+          let selectedPensum = localPensum;
+          let source = {
+            id: "local",
+            filename: "pensum_pregrado.md",
+          };
+
+          if (!localCanAnswer) {
+            const retrieved = await this.retrieveCompletePensum(
+              programName,
+              message,
+            );
+            selectedPensum = retrieved?.pensum || null;
+            if (retrieved) {
+              source = {
+                id: retrieved.fileId,
+                filename: `pensum_${POSGRADO_KEYWORDS.test(programName) ? "posgrado" : "pregrado"}.md`,
+              };
+            }
+          }
+
+          const studyContext = buildProgramStudyContext(
+            message,
+            programName,
+            selectedPensum,
+          );
           if (!studyContext) {
             return {
-              response: `No encontré información del pensum de ${programName} en la fuente académica disponible.`,
+              response: `No pude verificar el pensum ${requestedSemester ? `del semestre ${requestedSemester} ` : "completo "}de ${formatProgramDisplayName(programName)}. La fuente local no contiene todos los semestres y no quiero mostrarte un listado parcial como si fuera el plan completo.`,
               documents: [],
             };
           }
 
-          return this.processWithLocalPensum(studyContext);
+          return this.processWithLocalPensum(studyContext, source);
         }
 
         // Ruta 0: preguntas de pensum/materias ("dame el de ...", como
@@ -2118,6 +2399,9 @@ Tu objetivo es ayudar a estudiantes con información verificable de los document
         const medicineAdmissionInstruction = isMedicineSpecialAdmissionQuery
           ? "Medicina es un programa nuevo con un régimen de admisión especial y privativo. Prioriza el Modelo Especial de Admisión y los Acuerdos 090 y 414 de 2026. Si preguntan por sus cupos, explica las categorías, cantidades, cupos permanentes y rotativos, y las diferencias por período que aparezcan en la fuente; no reduzcas la respuesta a una mención general. No atribuyas a la distribución general del Acuerdo 062 los cupos, ponderaciones ni reglas de selección de Medicina. Menciona el Acuerdo 062 solo para el alcance específico que el documento de Medicina le reconoce, distinguiendo claramente ambos regímenes."
           : "";
+        const studentProcedureInstruction = isStudentProcedureQuery(searchQuery)
+          ? "La consulta es sobre un trámite académico, no sobre el pensum: aquí «materias» significa asignaturas para homologación. Distingue el traslado interno de la transferencia externa usando solo los requisitos de sus documentos. Si no queda claro de dónde vienen las materias o si el estudiante ya pertenece a Unicórdoba, explica brevemente que el trámite depende del caso y haz una sola pregunta para aclararlo; no desvíes la respuesta hacia duración o pensum."
+          : "";
         const contextualPrompt = `Contexto de los documentos:
 
 ${relevantDocs}
@@ -2137,6 +2421,7 @@ ${completeListingInstruction}
 ${compoundQuestionInstruction}
 ${offeringScopeInstruction}
 ${medicineAdmissionInstruction}
+${studentProcedureInstruction}
 
 Responde como CORI con calidez y rigor. Usa los documentos recuperados y cita expresamente el Acuerdo o Resolución (y artículo si aparece) para normas, requisitos y procesos; incluye el enlace oficial cuando esté en el documento o metadatos. No inventes normas, requisitos ni URLs. Usa la memoria solo para seguir el nombre y los intereses de esta sesión. Para ambigüedades, explica la coincidencia probable y pregunta amablemente con opciones relacionadas, sin responder de forma seca que no hay información. Si la pregunta contiene varias dudas, contesta cada una en el orden planteado y no omitas ninguna por priorizar una coincidencia. Si la consulta mezcla inscripción y un beneficio/circunscripción, resuelve ambos componentes. Si es orientación general de posgrados, agrupa solo los programas recuperados por áreas verificables y haz una pregunta para filtrar; si solicita expresamente la oferta, enumera todos los programas recuperados. En fechas, incluye [${academicCalendarLabel}](${academicCalendarUrl}); al hablar de oferta, incluye [${academicOfferingLabel}](${academicOfferingUrl}).`;
 

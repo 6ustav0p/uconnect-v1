@@ -38,6 +38,7 @@ import {
   isCompoundQuestion,
   isRegistrationPurchaseQuery,
   isRegistrationStepsQuery,
+  isStudentProcedureQuery,
   logger,
   normalizeAcademicLevelFollowup,
   normalizeText,
@@ -210,7 +211,7 @@ function getChatResponseCacheKey(message: string): string {
     .replace(/[^a-z0-9\s]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-  return `chat-response:v4:${normalized}`;
+  return `chat-response:v6:${normalized}`;
 }
 
 async function invalidateChatResponseCacheSafe(): Promise<void> {
@@ -227,6 +228,7 @@ function needsAcademicLevelClarification(
   message: string,
   history: Array<{ role: string; content: string }>,
 ): boolean {
+  if (isStudentProcedureQuery(message)) return false;
   if (isRegistrationSupportQuery(message)) return false;
   if (hasSpecialAdmissionIntent(message)) return false;
   if (isRegistrationCostQuery(message)) return false;
@@ -479,6 +481,9 @@ app.post("/api/chat", chatLimiter, async (req: Request, res: Response) => {
     const startedAt = Date.now();
     const responseMessageId = randomUUID();
     const history = await chatRepository.getHistory(activeSessionId, 50);
+    const latestUserMessage = [...history]
+      .reverse()
+      .find((item) => item.role === "user");
     const pendingAcademicLevelQuestion = getPendingAcademicLevelQuestion(history);
     const isAcademicLevelFollowup =
       Boolean(pendingAcademicLevelQuestion) &&
@@ -496,6 +501,12 @@ app.post("/api/chat", chatLimiter, async (req: Request, res: Response) => {
     const registrationSupportQuery =
       isRegistrationSupportQuery(trimmedMessage) ||
       registrationSupportFollowup;
+    const studentProcedureLevelFollowup =
+      isAcademicLevelReply(trimmedMessage) &&
+      Boolean(
+        latestUserMessage &&
+          isStudentProcedureQuery(latestUserMessage.content),
+      );
 
     if (registrationSupportQuery && !isCompoundQuestion(trimmedMessage)) {
       const supportContext = isRegistrationSupportQuery(trimmedMessage)
@@ -544,6 +555,7 @@ app.post("/api/chat", chatLimiter, async (req: Request, res: Response) => {
     const admissionGuidanceQuery =
       isAcademicCalendarQuery(trimmedMessage) ||
       isMedicineSpecialAdmissionQuery(trimmedMessage) ||
+      isStudentProcedureQuery(trimmedMessage) ||
       Boolean(findLikelyInstitutionalCorrection(trimmedMessage)) ||
       /\b(?:sede|campus)\b/.test(normalizeText(trimmedMessage)) ||
       calendarLevelFollowup ||
@@ -595,9 +607,7 @@ app.post("/api/chat", chatLimiter, async (req: Request, res: Response) => {
       });
     }
 
-    const lastUserMessage = [...history]
-      .reverse()
-      .find((item) => item.role === "user");
+    const lastUserMessage = latestUserMessage;
     const inheritsPregradoAdmissionsContext = hasPregradoAdmissionsContext(
       trimmedMessage,
       history,
@@ -608,6 +618,8 @@ app.post("/api/chat", chatLimiter, async (req: Request, res: Response) => {
     );
     const routedMessage = isAcademicLevelFollowup
       ? `${pendingAcademicLevelQuestion} ${normalizeAcademicLevelFollowup(trimmedMessage)}`
+      : studentProcedureLevelFollowup && latestUserMessage
+        ? `${latestUserMessage.content} ${normalizeAcademicLevelFollowup(trimmedMessage)}`
       : inheritsPregradoAdmissionsContext || inheritsPregradoConversationContext
         ? `${trimmedMessage} pregrado`
       : trimmedMessage;
@@ -772,6 +784,10 @@ app.post("/api/chat", chatLimiter, async (req: Request, res: Response) => {
     const canUseChatResponseCache =
       history.length === 0 &&
       cacheKey.length > 14 &&
+      !isStudentProcedureQuery(routedMessageWithAdmissionGroup) &&
+      !/\b(?:pensum|malla\s+curricular|materias|asignaturas|duraci[oó]n)\b/.test(
+        normalizeText(routedMessageWithAdmissionGroup),
+      ) &&
       !hasDeterministicAdmissionAnswer;
     if (config.chatbot.cacheEnabled && canUseChatResponseCache) {
       try {

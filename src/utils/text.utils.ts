@@ -82,6 +82,16 @@ const INSTITUTIONAL_QUERY_SYNONYMS: Array<{
       "requisitos del grupo poblacional",
     ],
   },
+  {
+    pattern:
+      /\bhomolog\w*\b|\bconvalid\w*\b|\breconocim\w*\s+(?:de\s+)?(?:materias|asignaturas|creditos)\b|\bvalidar\s+(?:materias|asignaturas)\b/,
+    terms: [
+      "homologación de asignaturas",
+      "reconocimiento de créditos",
+      "traslado interno",
+      "transferencia externa",
+    ],
+  },
 ];
 
 export function expandInstitutionalQuery(query: string): string {

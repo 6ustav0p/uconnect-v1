@@ -20,6 +20,13 @@ export function isRegistrationSupportQuery(message: string): boolean {
   );
 }
 
+export function isStudentProcedureQuery(message: string): boolean {
+  const normalizedMessage = normalizeText(message);
+  return /\bhomolog\w*\b|\bconvalid\w*\b|\breconocim\w*\s+(?:de\s+)?(?:materias|asignaturas|creditos)\b|\bvalidar\s+(?:materias|asignaturas)\b|\btraslad\w*\s+(?:intern[oa]|de\s+programa)\b|\btransferenc\w*\s+extern\w*\b/.test(
+    normalizedMessage,
+  );
+}
+
 export function isRegistrationPortalQuery(message: string): boolean {
   return (
     !hasSpecialAdmissionIntent(message) &&
