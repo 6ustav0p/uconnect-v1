@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const {
   buildAdmissionScoreContext,
+  buildAdmissionScoreCalculationAnswer,
   buildAdmissionTargetScoreAnswer,
 } = require("../dist/services/gpt-agent.service");
 const { LocalDataService } = require("../dist/services/local-data.service");
@@ -84,6 +85,38 @@ assert.equal(
   ),
   null,
 );
+
+const aquacultureCalculation = buildAdmissionScoreCalculationAnswer(
+  "Presenté Saber 11 en 2021: saqué 65 en lectura crítica, 70 en ciencias naturales, 70 en sociales, 60 en matemáticas y 80 en inglés. ¿Puedo ingresar a Acuicultura?",
+);
+assert.match(aquacultureCalculation.response, /Acuicultura: 338\.25/);
+assert.match(aquacultureCalculation.response, /231\.1–309\.85/);
+assert.match(aquacultureCalculation.response, /supera el máximo histórico/i);
+
+const missingExamYear = buildAdmissionScoreCalculationAnswer(
+  "Quiero calcular mi puntaje ponderado para Acuicultura.",
+);
+assert.match(missingExamYear.response, /en qué año presentaste Saber 11/i);
+
+const numericCalculationFollowup = buildAdmissionScoreCalculationAnswer(
+  "69",
+  [
+    { role: "user", content: initialQuestion, timestamp: new Date() },
+    {
+      role: "user",
+      content:
+        "La presenté en 2021, saqué 65 en lectura crítica, 71 en matemáticas, 70 en naturales y 73 en inglés.",
+      timestamp: new Date(),
+    },
+    {
+      role: "assistant",
+      content:
+        "Necesito el puntaje de Ciencias Sociales y Ciudadanas. Por favor, comparte ese dato.",
+      timestamp: new Date(),
+    },
+  ],
+);
+assert.match(numericCalculationFollowup.response, /Ingeniería de Sistemas: 349/);
 
 const legacyContext = buildAdmissionScoreContext(
   "La presenté en 2010 y saqué 60 en sociales y 70 en química.",

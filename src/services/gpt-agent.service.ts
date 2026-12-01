@@ -752,6 +752,115 @@ export function buildAdmissionTargetScoreAnswer(
   };
 }
 
+export function buildAdmissionScoreCalculationAnswer(
+  message: string,
+  history: ChatMessage[] = [],
+): GptQueryResult | null {
+  const context = buildAdmissionScoreContext(message, history);
+  if (!context) return null;
+
+  if (context.periodNeedsClarification) {
+    return {
+      response:
+        "Para aplicar la ponderación correcta, confirma si presentaste el examen en 2014-I o en 2014-II.",
+      documents: [{ id: "local", filename: "admission-scoring.ts", score: 1 }],
+    };
+  }
+  const period = context.period;
+  if (!period) {
+    return {
+      response:
+        "Para calcular tu puntaje ponderado, dime en qué año presentaste Saber 11. Si fue en 2014, indícame también si fue en el periodo I o II.",
+      documents: [{ id: "local", filename: "admission-scoring.ts", score: 1 }],
+    };
+  }
+  if (context.missingAreas.length > 0) {
+    return {
+      response: `Para calcular el ponderado faltan estos puntajes: ${context.missingAreas
+        .map((area) => ADMISSION_AREA_LABELS[area])
+        .join(", ")}. Envíame solo esos datos.`,
+      documents: [{ id: "local", filename: "admission-scoring.ts", score: 1 }],
+    };
+  }
+
+  const programs = context.program
+    ? getMatchingAdmissionPrograms(context.program)
+    : ADMISSION_PROGRAM_WEIGHTS;
+  if (context.program && programs.length === 0) {
+    return {
+      response: `No encontré una ponderación verificada para **${context.program}**; no voy a estimarla. Puedes consultar el [simulador oficial](${config.admision.simuladorUrl}).`,
+      documents: [{ id: "local", filename: "admission-scoring.ts", score: 1 }],
+    };
+  }
+
+  const normalizedMessage = normalizeAdmissionProgram(message);
+  const results = programs.map((program) => {
+    const weightedScore = Number(
+      calculateWeightedAdmissionScore(
+        context.scores,
+        getAdmissionWeights(program, period),
+        getAdmissionAreas(period),
+      ).toFixed(2),
+    );
+    let references = ADMISSION_REFERENCE_SCORES.filter(
+      (reference) =>
+        normalizeAdmissionProgram(reference.program) ===
+        normalizeAdmissionProgram(program.name),
+    );
+    const requestedCampuses = references
+      .filter((reference) =>
+        normalizedMessage.includes(
+          normalizeAdmissionProgram(reference.campus),
+        ),
+      )
+      .map((reference) => reference.campus);
+    const requestedShifts = references
+      .filter((reference) =>
+        normalizedMessage.includes(normalizeAdmissionProgram(reference.shift)),
+      )
+      .map((reference) => reference.shift);
+    if (requestedCampuses.length > 0) {
+      references = references.filter((reference) =>
+        requestedCampuses.includes(reference.campus),
+      );
+    }
+    if (requestedShifts.length > 0) {
+      references = references.filter((reference) =>
+        requestedShifts.includes(reference.shift),
+      );
+    }
+
+    return {
+      program: program.name,
+      weightedScore,
+      references,
+    };
+  });
+
+  const resultLines = results.map(({ program, weightedScore, references }) => {
+    const comparison =
+      references.length > 0
+        ? references
+            .map((reference) => {
+              const status =
+                weightedScore > reference.maximum
+                  ? "supera el máximo"
+                  : weightedScore < reference.minimum
+                    ? "está por debajo del mínimo"
+                    : "está dentro del rango";
+              return `${reference.campus}, jornada ${reference.shift}: referencia ${reference.minimum}–${reference.maximum}; tu puntaje ${status} histórico.`;
+            })
+            .join(" ")
+        : "No hay una referencia histórica para la sede y jornada consultadas; no la sustituiré por otra.";
+    return `- **${program}: ${weightedScore}.** ${comparison}`;
+  });
+
+  return {
+    response: `Tu puntaje ponderado${context.examYear ? ` para Saber 11 de ${context.examYear}` : ""} es:\n${resultLines.join("\n")}\n\nLa referencia disponible corresponde a 2026-1 y orienta sobre 2027-1; no garantiza admisión. Puedes revisar el [simulador oficial](${config.admision.simuladorUrl}) y los [puntajes históricos](${config.admision.puntajesReferenciaUrl}).`,
+    documents: [{ id: "local", filename: "admission-scoring.ts", score: 1 }],
+  };
+}
+
 function getMatchingAdmissionPrograms(
   requestedProgram: string | null,
 ): typeof ADMISSION_PROGRAM_WEIGHTS {
@@ -1887,6 +1996,12 @@ Tu objetivo es ayudar a estudiantes con información verificable de los document
           history,
         );
         if (admissionTargetScoreAnswer) return admissionTargetScoreAnswer;
+
+        const admissionScoreCalculationAnswer =
+          buildAdmissionScoreCalculationAnswer(message, history);
+        if (admissionScoreCalculationAnswer) {
+          return admissionScoreCalculationAnswer;
+        }
 
         const previousUserMessage = [...history]
           .reverse()
