@@ -5,6 +5,17 @@ const {
   findProgramsByInterestKeywords,
 } = require("../dist/utils/text.utils");
 const { GptAgentService } = require("../dist/services/gpt-agent.service");
+const {
+  admissionReferenceScoresTool,
+  isAdmissionScoreQuery,
+} = require("../dist/services/admission-scoring.service");
+const {
+  academicCatalogTool,
+  officialFaqTool,
+} = require("../dist/services/cori-tools.service");
+const {
+  ensureMandatoryAcademicLinks,
+} = require("../dist/config/admission-faq");
 
 async function main() {
   // 0. Corrección ortográfica: detecta typos reales sin falsos positivos en palabras comunes
@@ -180,8 +191,95 @@ async function main() {
     agentsSdk.Runner.prototype.run = originalRun;
   }
 
+  // 8. Verificar tools verificadas registradas en CORI y su ejecución directa
+  const registeredToolNames = agent.agent.tools.map((entry) => entry.name);
+  for (const expectedTool of [
+    "calcular_puntaje_ponderado",
+    "consultar_puntajes_referencia",
+    "consultar_programas_y_pensum",
+    "consultar_faq_institucional",
+    "buscar_documentos_institucionales",
+  ]) {
+    assert.ok(
+      registeredToolNames.includes(expectedTool),
+      `Falta la herramienta ${expectedTool} en CORI`,
+    );
+  }
+
+  const catalogToolOutput = JSON.parse(
+    await academicCatalogTool.invoke(
+      {},
+      JSON.stringify({
+        program: null,
+        interestQuery: "me gustan los animales",
+        semester: null,
+      }),
+    ),
+  );
+  assert.equal(catalogToolOutput.found, true);
+  assert.ok(
+    catalogToolOutput.affinityMatches.some((group) =>
+      group.programs.includes("MEDICINA VETERINARIA Y ZOOTECNIA"),
+    ),
+  );
+
+  const refToolOutput = JSON.parse(
+    await admissionReferenceScoresTool.invoke(
+      {},
+      JSON.stringify({
+        program: "Derecho",
+        campus: null,
+        shift: null,
+      }),
+    ),
+  );
+  assert.equal(refToolOutput.count, 1);
+  assert.equal(refToolOutput.references[0].minimum, 351.25);
+
+  const faqToolOutput = JSON.parse(
+    await officialFaqTool.invoke(
+      {},
+      JSON.stringify({
+        topic: "contacto_admisiones",
+        queryContext: null,
+      }),
+    ),
+  );
+  assert.equal(faqToolOutput.email, "admisionesyregistro@correo.unicordoba.edu.co");
+
+  // 9. Verificar isAdmissionScoreQuery compartido y guardrail de correo de Admisiones
+  assert.equal(isAdmissionScoreQuery("Sociales: 69", []), true);
+  assert.equal(
+    isAdmissionScoreQuery("2014-II", [
+      {
+        role: "assistant",
+        content:
+          "Para aplicar la ponderación correcta, confirma si presentaste el examen en 2014-I o en 2014-II.",
+      },
+    ]),
+    true,
+  );
+  assert.equal(
+    isAdmissionScoreQuery("¿Qué posgrados ofrecen en 2027?", [
+      {
+        role: "assistant",
+        content: "Comparte los puntajes de tus áreas y el año en que presentaste.",
+      },
+    ]),
+    false,
+  );
+
+  const guardedMissingInfo = ensureMandatoryAcademicLinks(
+    "No encontré información verificable sobre ese trámite específico.",
+    "trámite especial",
+  );
+  assert.match(
+    guardedMissingInfo,
+    /admisionesyregistro@correo\.unicordoba\.edu\.co/i,
+  );
+
   console.log(
-    "Orientación interactiva, sinónimos coloquiales, fallback con Admisiones y RAG en cascada verificados.",
+    "Orientación interactiva, tools verificadas, sinónimos coloquiales, guardrails de Admisiones y RAG en cascada verificados.",
   );
 }
 

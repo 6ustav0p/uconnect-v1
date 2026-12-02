@@ -19,6 +19,24 @@ export {
 export { pepUploadService, PepUploadService } from "./pep-upload.service";
 export { gptAgentService, GptAgentService } from "./gpt-agent.service";
 export {
+  admissionScoreTool,
+  admissionReferenceScoresTool,
+  buildAdmissionScoreContext,
+  buildAdmissionTargetScoreAnswer,
+  buildAdmissionScoreCalculationAnswer,
+  formatAdmissionScoreContext,
+  getMatchingAdmissionPrograms,
+  isAdmissionScoreQuery,
+  type AdmissionScoreContext,
+  type AdmissionScoreResult,
+} from "./admission-scoring.service";
+export {
+  academicCatalogTool,
+  officialFaqTool,
+  createDocumentSearchTool,
+  type VectorSearchSnippet,
+} from "./cori-tools.service";
+export {
   gptVectorStoreService,
   GptVectorStoreService,
 } from "./gpt-vector-store.service";

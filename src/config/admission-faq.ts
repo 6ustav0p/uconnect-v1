@@ -148,6 +148,10 @@ export function ensureMandatoryAcademicLinks(
     /oficina[\s\S]{0,40}admisiones|admisiones[\s\S]{0,40}registro/i.test(
       answer,
     );
+  const statesMissingInformation =
+    /no tengo una fuente confiable|no pude recuperar|no encontr[eé]\s+(?:el\s+documento|la\s+norma|informaci[oó]n\s+verificable)/i.test(
+      answer,
+    );
 
   if (
     /\b(fechas?|cronogramas?|plazos?|calendario|periodo|semestre|cuando|hasta cuando|hasta que dia|que dia)\b/.test(
@@ -166,10 +170,12 @@ export function ensureMandatoryAcademicLinks(
   }
 
   if (
-    mentionsAdmissionsOffice &&
+    (mentionsAdmissionsOffice || statesMissingInformation) &&
     !answer.includes(OFFICIAL_ADMISSIONS_EMAIL)
   ) {
-    links.push(`Contacto: ${OFFICIAL_ADMISSIONS_EMAIL}`);
+    links.push(
+      `Contacto ${OFFICIAL_ADMISSIONS_OFFICE}: ${OFFICIAL_ADMISSIONS_EMAIL}`,
+    );
   }
 
   const mentionsSpecialAdmissionAgreement =

@@ -20,6 +20,7 @@ import {
   documentIngestionService,
   faqService,
   faqKbAdminService,
+  isAdmissionScoreQuery,
   localDataService,
 } from "../services";
 import { config } from "../config";
@@ -109,79 +110,6 @@ const SPECIAL_ADMISSION_CONTEXT =
   /beneficios?|cupos?\s+(?:especial(?:es)?|poblacional(?:es)?)|comunidades?\s+(?:afro|palenquer|ind[ií]gen)|indios?|desplazad[oa]s?|v[ií]ctimas?|circunscripci[oó]n/i;
 const REGISTRATION_COST_QUERY =
   /(?:valor|costo|precio|cuanto|vale)[\s\S]{0,80}\b(?:pin|inscripcion|matricula)\b|\b(?:pin|inscripcion|matricula)\b[\s\S]{0,80}(?:valor|costo|precio|cuanto|vale)|derecho\s+de\s+inscripcion/i;
-const ADMISSION_SCORE_QUERY =
-  /cu[aá]nto\s+(?:debo|necesito|hay\s+que)\s+sacar|puntajes?\s+(?:de\s+)?referencia|puntaje|icfes|saber\s*11|ponderad|simulador|nota\s+de\s+corte|corte\s+(?:de\s+)?(?:admisi[oó]n|ingreso)?|(?:saqu[eé]|obtuve|tengo)\s+\d{2,3}[\s\S]{0,80}(?:pruebas|pasar|ingresar|entrar)/i;
-
-function isAdmissionScoreQuery(
-  message: string,
-  history: Array<{ role: string; content: string }> = [],
-): boolean {
-  if (ADMISSION_SCORE_QUERY.test(message)) return true;
-
-  const normalizedMessage = normalizeText(message)
-    .replace(/[¿?¡!]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  const areaNamesPattern =
-    "(?:lectura|matematicas?|mate|sociales|naturales|ingles|quimica|fisica|biologia|lenguaje|filosofia)";
-  const hasAreaScorePattern =
-    new RegExp(
-      `\\b\\d{1,3}(?:[.,]\\d+)?\\b[\\s\\S]{0,40}\\b${areaNamesPattern}\\b`,
-    ).test(normalizedMessage) ||
-    new RegExp(
-      `\\b${areaNamesPattern}\\b[\\s\\S]{0,25}\\b\\d{1,3}(?:[.,]\\d+)?\\b`,
-    ).test(normalizedMessage);
-  if (hasAreaScorePattern) return true;
-
-  const latestAssistant = [...history]
-    .reverse()
-    .find((entry) => entry.role === "assistant");
-  if (
-    !latestAssistant ||
-    !/puntaj|icfes|saber|[áa]reas|pruebas|pondera|2014|examen|periodo|comparaci[oó]n|referencia|hist[oó]ric/i.test(
-      latestAssistant.content,
-    )
-  ) {
-    return false;
-  }
-
-  const cleanedMessage = normalizedMessage.replace(/[.,;:]+/g, " ").replace(/\s+/g, " ").trim();
-  const examYearReply =
-    /\b20(?:0[6-9]|1\d|2\d)\b/.test(cleanedMessage) &&
-    /\b(?:presente|hice|rendi|prueba|examen|periodo|ano)\b/.test(
-      cleanedMessage,
-    ) &&
-    !/\b(?:posgrados?|postgrados?|oferta|convocatoria|calendario|inscripcion(?:es)?)\b/.test(
-      cleanedMessage,
-    );
-  const standaloneYearOrPeriodReply =
-    /^(?:(?:la|lo)\s+)?(?:(?:presente|hice|rendi|fue)\s+)?(?:en\s+(?:el\s+)?)?20(?:0[6-9]|1\d|2\d)(?:[-\s]*(?:i|ii))?$/.test(
-      cleanedMessage,
-    ) ||
-    /^(?:fue\s+)?(?:en\s+(?:el\s+)?)?(?:periodo\s+)?(?:i|ii|1|2|primero?|primer\s+periodo|segundo(?:\s+periodo)?)$/.test(
-      cleanedMessage,
-    );
-  const scoreComparisonFollowup =
-    /puntaje|ponderad|comparaci[oó]n|referencia|hist[oó]ric/i.test(
-      latestAssistant.content,
-    ) &&
-    !/\b(?:pensum|malla|materias|asignaturas|duracion|semestres?|requisitos?|inscripcion|calendario|fechas?|costo|valor|pin|homolog|traslado|transferencia)\b/.test(
-      cleanedMessage,
-    ) &&
-    (/^(?:y\s+)?(?:para|en|con)\s+.+$/.test(cleanedMessage) ||
-      /\b(?:alcanza|sirve|pasar|ingresar|entrar|comparar|compara|opcion|opciones|aplicar|aspirar)\b/.test(
-        cleanedMessage,
-      ));
-
-  return (
-    /^(?:(?:y|ok|si)\s+)?(?:(?:saque|obtuve|tengo|me dio)\s+)?\d{1,3}(?:[.,]\d+)?\s*(?:puntos?)?$/.test(
-      cleanedMessage,
-    ) ||
-    examYearReply ||
-    standaloneYearOrPeriodReply ||
-    scoreComparisonFollowup
-  );
-}
 
 function isRegistrationCostQuery(message: string): boolean {
   return REGISTRATION_COST_QUERY.test(normalizeText(message));
