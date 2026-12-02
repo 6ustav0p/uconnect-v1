@@ -176,7 +176,7 @@ function getChatResponseCacheKey(message: string): string {
     .replace(/[^a-z0-9\s]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-  return `chat-response:v6:${normalized}`;
+  return `chat-response:v7:${normalized}`;
 }
 
 async function invalidateChatResponseCacheSafe(): Promise<void> {
@@ -772,7 +772,8 @@ app.post("/api/chat", chatLimiter, async (req: Request, res: Response) => {
         if (
           cached &&
           typeof cached.response === "string" &&
-          Array.isArray(cached.documents)
+          Array.isArray(cached.documents) &&
+          cached.documents.length > 0
         ) {
           const cachedResponse = ensureMandatoryAcademicLinks(
             cached.response,
@@ -828,7 +829,11 @@ app.post("/api/chat", chatLimiter, async (req: Request, res: Response) => {
       routedMessageWithAdmissionGroup,
     );
 
-    if (config.chatbot.cacheEnabled && canUseChatResponseCache) {
+    if (
+      config.chatbot.cacheEnabled &&
+      canUseChatResponseCache &&
+      gptResult.documents.length > 0
+    ) {
       try {
         await chatRepository.setCache(
           cacheKey,
