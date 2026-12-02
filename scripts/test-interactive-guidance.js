@@ -4,6 +4,7 @@ const {
   findLikelyInstitutionalCorrection,
   findProgramsByInterestKeywords,
 } = require("../dist/utils/text.utils");
+const { isAcademicCalendarQuery } = require("../dist/utils/admission-intent.utils");
 const { GptAgentService } = require("../dist/services/gpt-agent.service");
 const {
   admissionReferenceScoresTool,
@@ -187,6 +188,27 @@ async function main() {
       followupResult.documents[0].filename,
       "politica-gratuidad.pdf",
     );
+
+    // 7b. Consultas de fechas como "¿Cuándo sale el primer listado?" consultan calendario_academico
+    assert.equal(isAcademicCalendarQuery("¿Cuándo sale el primer listado?"), true);
+    assert.equal(isAcademicCalendarQuery("¿Cuándo sale el segundo llamado?"), true);
+    searchCalls.length = 0;
+    const calendarResult = await agent.processQuery(
+      "¿Cuándo sale el primer listado?",
+    );
+    assert.ok(
+      searchCalls.length >= 1,
+      "La consulta del primer listado debe buscar en el calendario académico del Vector Store",
+    );
+    assert.ok(
+      JSON.stringify(searchCalls[0].filters).includes(
+        '"value":"calendario_academico"',
+      ),
+      "Debe filtrar por kind=calendario_academico",
+    );
+    assert.match(searchCalls[0].query, /primer listado/i);
+    assert.match(searchCalls[0].query, /primer llamado/i);
+    assert.ok(calendarResult.response.includes("calendario-academico-2027.pdf"));
   } finally {
     agentsSdk.Runner.prototype.run = originalRun;
   }

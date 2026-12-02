@@ -142,7 +142,7 @@ const MEDICINE_SPECIAL_ADMISSION_SIGNAL =
 const POSGRADO_KEYWORDS = /posgrado|postgrado|maestr[ií]a|m[aá]ster(?:es)?|master(?:es)?|doctorado|especializaci[oó]n|especialidad(?:es)?/i;
 const PREGRADO_KEYWORDS = /pregrado/i;
 const ADMISSION_RESULTS_DATE_QUERY =
-  /(?:cu[aá]ndo|fecha|d[ií]a).*(?:publican|salen|resultados?|admitidos?)|(?:publican|salen).*(?:resultados?|admitidos?)/i;
+  /(?:cu[aá]ndo|fecha|d[ií]a).*(?:publica\w*|salen?|resultados?|admitidos?|listados?|llamados?)|(?:publica\w*|salen?).*(?:resultados?|admitidos?|listados?|llamados?)|\b(?:primer|segundo|tercer|1er|2do|3er)\s+(?:listado|llamado)\b/i;
 
 function isExplicitUndergraduateCatalogQuery(message: string): boolean {
   const normalizedMessage = normalizeText(message);
@@ -226,7 +226,8 @@ function hasInstitutionalQueryContext(
     INSTITUTIONAL_CONTEXT_PATTERN.test(normalizedMessage) ||
     Boolean(localData.findProgramInQuery(message)) ||
     hasSpecialAdmissionIntent(message) ||
-    isStudentProcedureQuery(message)
+    isStudentProcedureQuery(message) ||
+    isAcademicCalendarQuery(message)
   ) {
     return true;
   }
@@ -1721,8 +1722,10 @@ Tu objetivo es acompañar al estudiante con cercanía, respuestas completas e in
         const calendarSearchQuery =
           academicCalendarQuery &&
           ADMISSION_RESULTS_DATE_QUERY.test(searchQuery)
-            ? `${searchQuery} resultados de admisión admitidos primer llamado segundo llamado publicación`
-            : searchQuery;
+            ? `${searchQuery} publicación de resultados de admisión admitidos primer listado segundo listado tercer listado primer llamado segundo llamado calendario académico`
+            : academicCalendarQuery
+              ? `${searchQuery} calendario académico fechas cronograma`
+              : searchQuery;
         const offeringSearchQuery = isCampusProgramListQuery
           ? `${calendarSearchQuery} oferta académica convocatoria 2027-1 ${mentionsPostgrado ? "posgrados" : "programas de pregrado"} por sede municipio campus ${requestedCampus} listado completo todos`
           : isCompletePostgraduateListQuery

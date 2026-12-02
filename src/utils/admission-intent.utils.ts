@@ -119,8 +119,22 @@ export function isAcademicOfferingQuery(message: string): boolean {
 
 export function isAcademicCalendarQuery(message: string): boolean {
   const normalizedMessage = normalizeText(message);
-  return /\bcalendario\b|\bfechas?\b|\bcronogramas?\b|\bplazos?\b|\bperiodos?\b|\binici\w*\b|\bcuando\b[\s\S]{0,80}\b(?:clases?|semestre|periodo|matricula|inscrip\w*|resultados?|admitidos?)\b|\b(?:resultados?|admitidos?)\b[\s\S]{0,80}\b(?:publican|fecha|cuando)\b|\bclases?\b[\s\S]{0,40}\b(?:inician|empiezan|comienzan)\b/.test(
-    normalizedMessage,
+  return (
+    /\bcalendario\b|\bfechas?\b|\bcronogramas?\b|\bplazos?\b|\bperiodos?\b|\binici\w*\b/.test(
+      normalizedMessage,
+    ) ||
+    /\b(?:primer|segundo|tercer|1er|2do|3er)\s+(?:listado|llamado)\b/.test(
+      normalizedMessage,
+    ) ||
+    /\b(?:cuando|hasta\s+cuando|que\s+dia)\b[\s\S]{0,80}\b(?:clases?|semestre|periodo|matricul\w*|inscrip\w*|resultados?|admitidos?|listados?|llamados?|listas?|public\w*|salen?|cierr\w*|abr\w*|empiez\w*|comienz\w*|termin\w*|finaliz\w*|induccion|vacaciones|reintegro|grado|grados|habilitacion(?:es)?|cancelacion|pago|liquidacion)\b/.test(
+      normalizedMessage,
+    ) ||
+    /\b(?:resultados?|admitidos?|listados?|llamados?)\b[\s\S]{0,80}\b(?:public\w*|salen?|fecha|cuando|dia)\b/.test(
+      normalizedMessage,
+    ) ||
+    /\bclases?\b[\s\S]{0,40}\b(?:inician|empiezan|comienzan|terminan|finalizan)\b/.test(
+      normalizedMessage,
+    )
   );
 }
 
