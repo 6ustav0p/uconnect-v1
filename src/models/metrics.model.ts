@@ -36,15 +36,19 @@ export interface IChatSessionMetric extends Document {
 
 export interface IChatFeedback extends Document {
   sessionId: string;
+  messageId?: string;
   userId?: string;
   route: ConversationRoute;
   type: FeedbackType;
+  reaction?: "thumbs_up" | "thumbs_down";
   score: number;
   helpful: boolean;
   resolved: boolean;
   sentiment: FeedbackSentiment;
   category: FeedbackCategory;
   comment?: string;
+  query?: string;
+  response?: string;
   tags: string[];
   createdAt: Date;
   updatedAt: Date;
@@ -157,6 +161,10 @@ const ChatFeedbackSchema = new Schema<IChatFeedback>(
       required: true,
       index: true,
     },
+    messageId: {
+      type: String,
+      index: true,
+    },
     userId: {
       type: String,
       index: true,
@@ -172,6 +180,10 @@ const ChatFeedbackSchema = new Schema<IChatFeedback>(
       type: String,
       enum: ["rating", "thumbs", "comment"],
       required: true,
+    },
+    reaction: {
+      type: String,
+      enum: ["thumbs_up", "thumbs_down"],
     },
     score: {
       type: Number,
@@ -206,6 +218,15 @@ const ChatFeedbackSchema = new Schema<IChatFeedback>(
       type: String,
       trim: true,
       maxlength: 1000,
+    },
+    query: {
+      type: String,
+      trim: true,
+      maxlength: 1000,
+    },
+    response: {
+      type: String,
+      trim: true,
     },
     tags: {
       type: [String],

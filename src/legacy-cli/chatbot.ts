@@ -1,24 +1,24 @@
 import { v4 as uuidv4 } from "uuid";
-import { config } from "./config";
-import { ADMISION_CONTEXT } from "./config/prompts";
-import { logger, normalizeText } from "./utils";
+import { config } from "../config";
+import { ADMISION_CONTEXT } from "../config/prompts";
+import { logger, normalizeText } from "../utils";
 import {
-  ollamaService,
   database,
   chatRepository,
   pepRepository,
   academusoftService,
   faqService,
-} from "./services";
-import { localDataService } from "./services/local-data.service";
+} from "../services";
+import { ollamaService } from "./services/ollama.service";
+import { localDataService } from "../services/local-data.service";
 import {
   ChatMessage,
   ChatbotResponse,
   AcademicContext,
   ExtractedEntities,
   MateriaPensum,
-} from "./types";
-import { ADMISSION_GUIDED_QUESTIONS } from "./config/prompts";
+} from "../types";
+import { ADMISSION_GUIDED_QUESTIONS } from "../config/prompts";
 
 export class Chatbot {
   private initialized = false;
@@ -696,7 +696,7 @@ export class Chatbot {
     startTime: number,
   ): Promise<ChatbotResponse> {
     const greeting =
-      "¡Hola! 👋 Soy UConnect, tu asistente virtual de la Universidad de Córdoba. " +
+      "¡Hola! 👋 Soy CORI, tu guía universitaria de la Universidad de Córdoba. " +
       "Puedo ayudarte con información sobre:\n\n" +
       "📚 **Programas académicos** - Carreras disponibles\n" +
       "📋 **Pensum** - Materias por semestre\n" +

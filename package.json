@@ -1,20 +1,22 @@
 {
   "name": "uconnect-v1",
   "version": "1.0.0",
-  "description": "Chatbot universitario para la Universidad de Cordoba con Ollama, GPT y MongoDB",
-  "main": "dist/index.js",
+  "description": "API de chatbot universitario para la Universidad de Cordoba con Express, OpenAI y MongoDB",
+  "main": "dist/api/server.js",
   "bin": {
     "unicordoba-mcp": "./dist/mcp/server.js"
   },
   "scripts": {
     "build": "tsc && node scripts/copy-pensum-assets.js",
-    "dev": "ts-node-dev --respawn --transpile-only src/index.ts",
-    "start": "node dist/index.js",
+    "dev": "ts-node-dev --respawn --transpile-only src/api/server.ts",
+    "start": "node dist/api/server.js",
     "api": "ts-node-dev --respawn --transpile-only src/api/server.ts",
     "api:start": "node dist/api/server.js",
+    "legacy-cli": "node dist/legacy-cli/index.js",
+    "legacy-cli:dev": "ts-node-dev --respawn --transpile-only src/legacy-cli/index.ts",
     "mcp": "node dist/mcp/server.js",
     "mcp:dev": "ts-node src/mcp/server.ts",
-    "peps:ingest": "ts-node src/peps/ingest.ts",
+    "peps:ingest": "ts-node src/legacy-cli/peps/ingest.ts",
     "faqs:seed": "ts-node src/faqs/seed.ts",
     "faqs:upload-kb": "ts-node src/faqs/upload-kb.ts",
     "gpt": "ts-node src/gpt-agent.ts",
@@ -24,7 +26,6 @@
   "keywords": [
     "chatbot",
     "openai",
-    "ollama",
     "mongodb",
     "universidad",
     "typescript"

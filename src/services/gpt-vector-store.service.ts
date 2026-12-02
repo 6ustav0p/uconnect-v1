@@ -17,6 +17,21 @@ export type VectorStoreFileInfo = {
   } | null;
 };
 
+export type VectorStoreDocument = {
+  id: string;
+  filename: string;
+  created_at: number;
+  bytes: number;
+  status: string;
+};
+
+export type VectorStoreDocumentsPage = {
+  data: VectorStoreDocument[];
+  total: number;
+  hasMore: boolean;
+  nextCursor: string | null;
+};
+
 const VECTOR_STORE_ID = config.openai.vectorStoreId;
 const UPLOAD_MAX_ATTEMPTS = 3;
 
@@ -27,6 +42,15 @@ function isConnectionError(error: unknown): boolean {
       error.message,
     ) ||
       Boolean((error as Error & { cause?: unknown }).cause))
+  );
+}
+
+function isNotFoundError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "status" in error &&
+    error.status === 404
   );
 }
 
@@ -130,29 +154,63 @@ export class GptVectorStoreService {
     throw new Error(`File processing timed out for file ID: ${file.id}`);
   }
 
-  /**
-   * Lists all files in the vector store.
-   * @returns A list of FileObjects.
-   */
-  async listFiles(): Promise<FileObject[]> {
-    logger.info(`[VectorStore] Listing files for store ID: ${VECTOR_STORE_ID}`);
+  /** Lists one cursor-based page of files attached to the vector store. */
+  async listFiles(options: {
+    after?: string;
+    limit?: number;
+  } = {}): Promise<VectorStoreDocumentsPage> {
+    const limit = options.limit ?? 20;
+    logger.info(`[VectorStore] Listing files for store ID: ${VECTOR_STORE_ID}`, {
+      after: options.after,
+      limit,
+    });
     const vectorStoreFiles =
-      await this.client.vectorStores.files.list(VECTOR_STORE_ID);
+      await this.client.vectorStores.files.list(VECTOR_STORE_ID, {
+        after: options.after,
+        limit,
+        order: "desc",
+      });
 
-    // The list only contains minimal info, so we need to retrieve each file individually
-    // to get full details like filename.
-    const filePromises = vectorStoreFiles.data.map((vsFile) =>
-      this.client.files.retrieve(vsFile.id).catch((err) => {
-        logger.warn(
-          `[VectorStore] Could not retrieve file ${vsFile.id}, it might have been deleted from OpenAI but not the store.`,
-          err,
-        );
-        return null;
+    const files = await Promise.all(
+      vectorStoreFiles.data.map(async (vsFile) => {
+        try {
+          const file = await this.client.files.retrieve(vsFile.id);
+          return {
+            id: file.id,
+            filename: file.filename,
+            created_at: file.created_at,
+            bytes: file.bytes,
+            status: vsFile.status,
+          };
+        } catch (error) {
+          logger.warn(
+            `[VectorStore] Could not retrieve file ${vsFile.id}, it might have been deleted from OpenAI but not the store.`,
+            {
+              error:
+                error instanceof Error ? error.message : "Error desconocido",
+            },
+          );
+          return {
+            id: vsFile.id,
+            filename: `Archivo sin metadatos (${vsFile.id})`,
+            created_at: vsFile.created_at,
+            bytes: vsFile.usage_bytes,
+            status: vsFile.status,
+          };
+        }
       }),
     );
 
-    const files = await Promise.all(filePromises);
-    return files.filter((file) => file !== null) as FileObject[];
+    const lastFile =
+      vectorStoreFiles.data[vectorStoreFiles.data.length - 1];
+    const hasMore = vectorStoreFiles.has_more && Boolean(lastFile);
+
+    return {
+      data: files,
+      total: files.length,
+      hasMore,
+      nextCursor: hasMore && lastFile ? lastFile.id : null,
+    };
   }
 
   /**
@@ -218,21 +276,29 @@ export class GptVectorStoreService {
       logger.info(
         `[VectorStore] File ${fileId} detached from store. Deleting from OpenAI.`,
       );
+    } catch (error) {
+      if (!isNotFoundError(error)) {
+        logger.error(`[VectorStore] Error detaching file ${fileId}:`, {
+          error: error instanceof Error ? error.message : "Error desconocido",
+        });
+        throw error;
+      }
+      logger.warn(
+        `[VectorStore] File ${fileId} was already absent from the vector store.`,
+      );
+    }
+
+    try {
       await this.client.files.del(fileId);
       logger.info(`[VectorStore] File ${fileId} deleted successfully.`);
-    } catch (error: any) {
-      // If the file is already deleted from the store, it might throw an error.
-      // We can still try to delete it from OpenAI files.
-      if (error.status === 404) {
-        logger.warn(
-          `[VectorStore] File ${fileId} was not found in the vector store, attempting to delete from OpenAI files anyway.`,
-        );
-        await this.client.files.del(fileId);
-        logger.info(`[VectorStore] File ${fileId} deleted from OpenAI files.`);
-        return;
+    } catch (error) {
+      if (!isNotFoundError(error)) {
+        logger.error(`[VectorStore] Error deleting file ${fileId}:`, {
+          error: error instanceof Error ? error.message : "Error desconocido",
+        });
+        throw error;
       }
-      logger.error(`[VectorStore] Error deleting file ${fileId}:`, error);
-      throw error;
+      logger.warn(`[VectorStore] File ${fileId} was already absent from OpenAI.`);
     }
   }
 }

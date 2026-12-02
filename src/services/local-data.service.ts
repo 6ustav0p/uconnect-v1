@@ -90,6 +90,24 @@ export class LocalDataService {
     return this.programas.find((p) => p.prog_id === id);
   }
 
+  findProgramInQuery(query: string): ProgramaAcademico | undefined {
+    const normalizedQuery = normalizeText(query);
+    const directMatch = [...this.programas]
+      .sort((a, b) => b.prog_nombre.length - a.prog_nombre.length)
+      .find((programa) =>
+        normalizedQuery.includes(normalizeText(programa.prog_nombre)),
+      );
+    if (directMatch) return directMatch;
+
+    const aliasMatch = this.buscarProgramaPorKeyword(query);
+    return aliasMatch
+      ? this.programas.find(
+          (programa) =>
+            normalizeText(programa.prog_nombre) === normalizeText(aliasMatch),
+        )
+      : undefined;
+  }
+
   getProgramasPorFacultad(facultadId: string): ProgramaAcademico[] {
     return this.programas.filter((p) => p.facultad_id === facultadId);
   }

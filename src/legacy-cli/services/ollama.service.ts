@@ -1,11 +1,11 @@
 import { Ollama, Message } from "ollama";
-import { config } from "../config";
+import { config } from "../../config";
 import {
   SYSTEM_PROMPT,
   RESPONSE_GENERATION_PROMPT,
   ENTITY_EXTRACTION_PROMPT,
   PEP_EXTRACTION_PROMPT,
-} from "../config/prompts";
+} from "../../config/prompts";
 import {
   logger,
   truncateText,
@@ -14,7 +14,7 @@ import {
   extractPrincipiosValores,
   formatPrincipiosForLLM,
   shouldParsePrincipios,
-} from "../utils";
+} from "../../utils";
 import {
   ChatMessage,
   ChatbotResponse,
@@ -24,7 +24,7 @@ import {
   MateriaPensum,
   ExtractedEntities,
   PepProfile,
-} from "../types";
+} from "../../types";
 
 export class OllamaService {
   private client: Ollama;
@@ -692,8 +692,8 @@ export class OllamaService {
 
   getGreetingResponse(): string {
     const greetings = [
-      "¡Hola! 👋 Soy UConnect, el asistente virtual de la Universidad de Córdoba. ¿En qué puedo ayudarte hoy? Puedo darte información sobre facultades, programas académicos, materias y más.",
-      "¡Bienvenido/a! 🎓 Soy UConnect y estoy aquí para ayudarte con información sobre la Universidad de Córdoba. ¿Qué te gustaría saber?",
+      "¡Hola! 👋 Soy CORI, tu guía universitaria de la Universidad de Córdoba. ¿En qué puedo orientarte hoy? Puedo ayudarte con facultades, programas académicos, materias y más.",
+      "¡Bienvenido/a! 🎓 Soy CORI y estoy aquí para orientarte con información sobre la Universidad de Córdoba. ¿Qué te gustaría saber?",
       "¡Hola! Soy tu asistente virtual de la Universidad de Córdoba. Puedo ayudarte con información sobre carreras, facultades, pensum y más. ¿Cuál es tu consulta?",
     ];
     return greetings[Math.floor(Math.random() * greetings.length)];
