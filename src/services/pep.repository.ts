@@ -68,6 +68,8 @@ export class PepRepository {
       requisitosIngreso: doc.requisitosIngreso,
       requisitosGrado: doc.requisitosGrado,
       fuente: doc.fuente,
+      vectorStoreFileId: doc.vectorStoreFileId,
+      syncedToVectorStore: doc.syncedToVectorStore,
       actualizadoEn: doc.actualizadoEn,
     };
   }

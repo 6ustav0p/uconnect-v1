@@ -49,7 +49,7 @@ function parseSubject(line: string): {
   };
 }
 
-function parsePensumMarkdown(
+export function parsePensumMarkdown(
   markdown: string,
   level: AcademicLevel,
 ): MateriaPensum[] {

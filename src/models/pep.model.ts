@@ -19,6 +19,8 @@ export interface IPepProfile extends Document {
   requisitosIngreso?: string;
   requisitosGrado?: string;
   fuente?: string;
+  vectorStoreFileId?: string | null;
+  syncedToVectorStore?: boolean;
   actualizadoEn?: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -43,6 +45,8 @@ const PepProfileSchema = new Schema<IPepProfile>(
     requisitosIngreso: String,
     requisitosGrado: String,
     fuente: String,
+    vectorStoreFileId: String,
+    syncedToVectorStore: { type: Boolean, default: false },
     actualizadoEn: Date,
   },
   {

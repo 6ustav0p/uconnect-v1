@@ -9,6 +9,290 @@ export function normalizeText(text: string): string {
     .trim();
 }
 
+export function cleanExtractedDocumentText(text: string): string {
+  return text
+    .replace(/\u0000/g, "")
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+export function splitCompoundQuestion(message: string): string[] {
+  const normalizedMessage = normalizeText(message).replace(/¿/g, "").trim();
+  const parts = normalizedMessage
+    .split(
+      /[?;]+\s*(?=(?:y\s+)?(?:donde|como|cuando|cuanto|cual(?:es)?|que|quien|por\s+que|para\s+que|puedo|debo|necesito|hay|es)\b)|\s+(?:y|ademas|tambien)\s+(?=(?:donde|como|cuando|cuanto|cual(?:es)?|que|quien|por\s+que|para\s+que)\b)/,
+    )
+    .map((part) => part.replace(/^\s*(?:y|ademas|tambien)\s+/, "").trim())
+    .filter(Boolean);
+
+  return parts.length > 1 ? parts : [message];
+}
+
+export function isCompoundQuestion(message: string): boolean {
+  return splitCompoundQuestion(message).length > 1;
+}
+
+const INSTITUTIONAL_QUERY_SYNONYMS: Array<{
+  pattern: RegExp;
+  terms: string[];
+}> = [
+  {
+    pattern:
+      /\bpin\b|\bderechos?\s+de\s+inscripcion\b|\bpagos?\s+de\s+inscripcion\b|\binscripciones?\b/,
+    terms: ["PIN", "derecho de inscripción", "inscripción", "pago de inscripción"],
+  },
+  {
+    pattern:
+      /\bindios?\b|\bindigenas?\b|\bcomunidades?\s+indigenas?\b|\bcircunscripcion\s+especial\s+indigena\b/,
+    terms: [
+      "indígena",
+      "comunidades indígenas",
+      "circunscripción especial indígena",
+    ],
+  },
+  {
+    pattern:
+      /\bafros?\b|\bafrocolombian[oa]s?\b|\bafrodescendientes?\b|\bcomunidades?\s+afro\w*\b|\bpalenquer[oa]s?\b/,
+    terms: [
+      "comunidades afrocolombianas",
+      "personas afrodescendientes",
+      "cupos especiales",
+      "Acuerdo 062 de 2020",
+    ],
+  },
+  {
+    pattern:
+      /\bdesplazad[oa]s?\b|\bvictimas?\s+del\s+conflicto\s+armado\b|\bpoblacion\s+desplazada\b|\bcircunscripcion\s+especial\b/,
+    terms: [
+      "víctimas del conflicto armado",
+      "población desplazada",
+      "circunscripción especial",
+    ],
+  },
+  {
+    pattern:
+      /\bdeportistas?\b|\bartistas?\b|\bveteranos?\b|\bdiscapacidad(?:es)?\b|\braizales?\b|\brrom\b/,
+    terms: [
+      "cupos especiales",
+      "Acuerdo 062 de 2020",
+      "requisitos del grupo poblacional",
+    ],
+  },
+  {
+    pattern:
+      /\bhomolog\w*\b|\bconvalid\w*\b|\breconocim\w*\s+(?:de\s+)?(?:materias|asignaturas|creditos)\b|\bvalidar\s+(?:materias|asignaturas)\b|\bcambiar(?:me)?\s+de\s+(?:carrera|programa)\b|\btraslad\w*\b|\btransferenc\w*\b/,
+    terms: [
+      "homologación de asignaturas",
+      "reconocimiento de créditos",
+      "traslado interno",
+      "transferencia externa",
+    ],
+  },
+  {
+    pattern:
+      /\b(?:gratuidad|matricula\s+cero|gratis|becas?|exoneraci\w*|descuentos?|apoyo\s+economico|no\s+tengo\s+plata|sin\s+recursos)\b/,
+    terms: [
+      "política de gratuidad",
+      "exoneración de matrícula",
+      "becas y apoyos económicos",
+      "bienestar universitario",
+    ],
+  },
+  {
+    pattern:
+      /\b(?:papeles|soportes?|certificados?|diploma|acta\s+de\s+grado|documentacion)\b/,
+    terms: [
+      "documentos requeridos",
+      "soportes de inscripción y matrícula",
+      "requisitos documentales",
+    ],
+  },
+  {
+    pattern:
+      /\b(?:horarios?|jornadas?|nocturn[oa]|de\s+noche|sabad[oa]s?|fines?\s+de\s+semana|virtual(?:es)?|a\s+distancia|trabajar\s+y\s+estudiar)\b/,
+    terms: [
+      "jornada diurna",
+      "jornada nocturna",
+      "jornada tarde - noche",
+      "modalidad presencial o distancia",
+      "horarios de clase",
+    ],
+  },
+  {
+    pattern:
+      /\b(?:gradu\w*|trabajo\s+de\s+grado|tesis|practicas?\s+profesionales?|pasantia|requisito\s+de\s+grado|idioma\s+extranjero)\b/,
+    terms: [
+      "requisitos de grado",
+      "opciones de grado",
+      "prácticas académicas",
+      "requisito de inglés",
+    ],
+  },
+  {
+    pattern:
+      /\b(?:bienestar|comedor|restaurante|psicolog\w*|salud\s+estudiantil|deporte\s+universitario|biblioteca|carnet)\b/,
+    terms: [
+      "Bienestar Universitario",
+      "servicios estudiantiles",
+      "apoyo académico y socioeconómico",
+    ],
+  },
+];
+
+export interface VocationalInterestMatch {
+  areaLabel: string;
+  programs: string[];
+}
+
+const VOCATIONAL_INTEREST_CLUSTERS: Array<{
+  areaLabel: string;
+  pattern: RegExp;
+  programKeywords: string[];
+}> = [
+  {
+    areaLabel: "ciencias agropecuarias y cuidado animal",
+    pattern:
+      /\b(?:animales?|mascotas?|perros?|gatos?|ganad\w*|veterinari\w*|peces?|acuicult\w*|campo|agro\w*|plantas?|cultiv\w*|agricult\w*)\b/,
+    programKeywords: [
+      "MEDICINA VETERINARIA Y ZOOTECNIA",
+      "ACUICULTURA",
+      "INGENIERÍA AGRONÓMICA",
+      "BIOLOGÍA",
+    ],
+  },
+  {
+    areaLabel: "ciencias de la salud",
+    pattern:
+      /\b(?:salud|medic\w*|hospital\w*|clinica\w*|enfermer\w*|pacientes?|farmaci\w*|medicamentos?|laboratorio\s+clinico|bacteriolog\w*)\b/,
+    programKeywords: [
+      "MEDICINA",
+      "ENFERMERÍA",
+      "BACTERIOLOGÍA",
+      "TECNOLOGÍA EN REGENCIA DE FARMACIA",
+      "ADMINISTRACION EN SALUD",
+    ],
+  },
+  {
+    areaLabel: "tecnología, programación y sistemas",
+    pattern:
+      /\b(?:programaci[oó]n|programar|software|computador\w*|sistemas|tecnolog[ií]a|web|codigo|desarrollo|informatic\w*|inteligencia\s+artificial|apps?)\b/,
+    programKeywords: [
+      "INGENIERÍA DE SISTEMAS",
+      "TECNOLOGÍA EN DESARROLLO DE SOFTWARE",
+      "TÉCNICO PROFESIONAL EN PROGRAMACIÓN WEB",
+      "LICENCIATURA EN INFORMATICA",
+    ],
+  },
+  {
+    areaLabel: "ciencias exactas, datos y matemáticas",
+    pattern:
+      /\b(?:numeros?|matematic\w*|estadistic\w*|datos|analitica|fisic\w*|quimic\w*)\b/,
+    programKeywords: [
+      "MATEMÁTICAS",
+      "ESTADÍSTICA",
+      "FÍSICA",
+      "QUÍMICA",
+    ],
+  },
+  {
+    areaLabel: "ingenierías, industria y alimentos",
+    pattern:
+      /\b(?:ingenier\w*|maquinas?|mecanic\w*|industria\w*|procesos|fabric\w*|alimentos?|nutrici\w*|produccion)\b/,
+    programKeywords: [
+      "INGENIERÍA INDUSTRIAL",
+      "INGENIERÍA MECÁNICA",
+      "INGENIERÍA DE ALIMENTOS",
+      "INGENIERÍA AMBIENTAL",
+      "INGENIERÍA DE SISTEMAS",
+    ],
+  },
+  {
+    areaLabel: "medio ambiente y naturaleza",
+    pattern:
+      /\b(?:medio\s+ambiente|ambiental\w*|naturaleza|ecolog\w*|biodiversidad|geograf\w*|territorio|clima)\b/,
+    programKeywords: [
+      "INGENIERÍA AMBIENTAL",
+      "BIOLOGÍA",
+      "GEOGRAFÍA",
+      "LICENCIATURA EN CIENCIAS NATURALES Y EDUCACIÓN AMBIENTAL",
+    ],
+  },
+  {
+    areaLabel: "derecho, finanzas y negocios",
+    pattern:
+      /\b(?:leyes|abogad\w*|justicia|juridic\w*|negocios?|finanzas?|empres\w*|economi\w*|comercio|administraci\w*)\b/,
+    programKeywords: [
+      "DERECHO",
+      "ADMINISTRACIÓN EN FINANZAS Y NEGOCIOS INTERNACIONALES",
+      "ADMINISTRACION EN SALUD",
+    ],
+  },
+  {
+    areaLabel: "educación, idiomas, arte y deporte",
+    pattern:
+      /\b(?:ensenar|docencia|profesor\w*|maestr[oa]s?|ninos?|infantil|idiomas?|ingles|literatura|espanol|arte|artistic\w*|musica|deporte\w*|entrenar|educacion\s+fisica)\b/,
+    programKeywords: [
+      "LICENCIATURA EN EDUCACIÓN INFANTIL",
+      "LICENCIATURA EN LENGUAS EXTRANJERAS CON ENFASIS EN INGLES",
+      "LICENCIATURA EN LITERATURA Y LENGUA CASTELLANA",
+      "LICENCIATURA EN CIENCIAS SOCIALES",
+      "LICENCIATURA EN EDUCACION ARTISTICA",
+      "LICENCIATURA EN EDUCACIÓN FÍSICA RECREACIÓN Y DEPORTE",
+      "LICENCIATURA EN CIENCIAS NATURALES Y EDUCACIÓN AMBIENTAL",
+      "LICENCIATURA EN INFORMATICA",
+    ],
+  },
+];
+
+export function findProgramsByInterestKeywords(
+  message: string,
+  catalogProgramNames: string[],
+): VocationalInterestMatch[] {
+  const normalizedMessage = normalizeText(message);
+  const catalogByNormalized = new Map<string, string>();
+  for (const name of catalogProgramNames) {
+    catalogByNormalized.set(normalizeText(name), name);
+  }
+
+  const matches: VocationalInterestMatch[] = [];
+  for (const cluster of VOCATIONAL_INTEREST_CLUSTERS) {
+    if (!cluster.pattern.test(normalizedMessage)) continue;
+    const programs = cluster.programKeywords
+      .map((candidate) => catalogByNormalized.get(normalizeText(candidate)))
+      .filter((program): program is string => Boolean(program));
+    if (programs.length > 0) {
+      matches.push({ areaLabel: cluster.areaLabel, programs });
+    }
+  }
+  return matches;
+}
+
+export function expandInstitutionalQuery(query: string): string {
+  const normalizedQuery = normalizeText(query);
+  const equivalents = new Set<string>();
+
+  for (const group of INSTITUTIONAL_QUERY_SYNONYMS) {
+    if (group.pattern.test(normalizedQuery)) {
+      group.terms.forEach((term) => equivalents.add(term));
+    }
+  }
+
+  return equivalents.size > 0
+    ? `${query}\nTérminos equivalentes para búsqueda: ${[...equivalents].join("; ")}`
+    : query;
+}
+
+export function hasSpecialAdmissionIntent(query: string): boolean {
+  const normalizedQuery = normalizeText(query);
+  return /\bacuerdo\s*062\b|\bcupos?\s+especial(?:es)?\b|\bcircunscripcion(?:\s+especial)?\b|\bindios?\b|\bindigenas?\b|\bdesplazad[oa]s?\b|\bvictimas?\s+del\s+conflicto\b|\bafros?\b|\bafrocolombian[oa]s?\b|\bafrodescendientes?\b|\bcomunidades?\s+(?:afro\w*|indigenas?|palenquer\w*)\b|\bpalenquer[oa]s?\b|\braizales?\b|\brrom\b|\bdiscapacidad(?:es)?\b|\bdeportistas?\b|\bartistas?\b|\bveteranos?\b/i.test(
+    normalizedQuery,
+  );
+}
+
 /**
  * Normalización más agresiva para texto extraído con OCR (AWS Textract)
  * Remueve acentos, símbolos y normaliza espacios para búsqueda tolerante a errores
@@ -69,6 +353,152 @@ export function calculateSimilarity(str1: string, str2: string): number {
 
   const maxLength = Math.max(s1.length, s2.length);
   return 1 - matrix[s1.length][s2.length] / maxLength;
+}
+
+const INSTITUTIONAL_CORRECTION_TERMS = [
+  "inscripcion",
+  "matricula",
+  "pregrado",
+  "posgrado",
+  "sede",
+  "campus",
+  "facultad",
+  "programa",
+  "carrera",
+  "pensum",
+  "calendario",
+  "admision",
+  "requisito",
+  "oferta",
+  "cupo",
+  "medicina",
+  "semestre",
+  "puntaje",
+  "documento",
+  "convocatoria",
+];
+
+const VALID_INSTITUTIONAL_WORD_FORMS = new Set([
+  "inscripciones",
+  "matriculas",
+  "matricular",
+  "matricularse",
+  "matriculado",
+  "matriculada",
+  "matriculados",
+  "pregrados",
+  "posgrados",
+  "postgrado",
+  "postgrados",
+  "sedes",
+  "facultades",
+  "programas",
+  "programacion",
+  "programar",
+  "programador",
+  "programadores",
+  "carreras",
+  "calendarios",
+  "admisiones",
+  "admitido",
+  "admitida",
+  "admitidos",
+  "admitidas",
+  "admitir",
+  "requisitos",
+  "ofertas",
+  "ofertan",
+  "ofertado",
+  "ofertada",
+  "ofertados",
+  "ofertadas",
+  "ofrecen",
+  "cupos",
+  "semestres",
+  "semestral",
+  "semestrales",
+  "puntajes",
+  "puntuacion",
+  "documentos",
+  "documentacion",
+  "documental",
+  "convocatorias",
+  "inscrito",
+  "inscrita",
+  "inscritos",
+  "inscritas",
+  "inscribir",
+  "inscribirse",
+  "inscribo",
+  "inscriben",
+  "medico",
+  "medica",
+  "medicos",
+  "medicas",
+  "medicamentos",
+  "campo",
+  "campos",
+  "desde",
+  "puede",
+  "puedo",
+  "pueden",
+  "cuerpo",
+]);
+
+const VALID_INSTITUTIONAL_DERIVATION =
+  /^(?:inscrib|inscrit|matricul|program|ofert|document|semestr|admit|medic|convoc|pregrad|posgrad|postgrad)(?:ar|er|ir|arme|arse|arte|arnos|irme|irse|irte|irnos|ado|ada|ados|adas|ido|ida|idos|idas|acion|aciones|al|ales|ando|iendo|an|en|o|a|os|as|e|es|ico|ica|icos|icas|amento|amentos|dor|dora|dores|doras)$/;
+
+export function findLikelyInstitutionalCorrection(
+  text: string,
+): { original: string; suggestion: string } | null {
+  const words = new Set(
+    normalizeForOCR(text)
+      .split(/\s+/)
+      .filter((word) => word.length >= 5),
+  );
+  let bestMatch:
+    | { original: string; suggestion: string; score: number }
+    | undefined;
+
+  for (const word of words) {
+    if (
+      VALID_INSTITUTIONAL_WORD_FORMS.has(word) ||
+      INSTITUTIONAL_CORRECTION_TERMS.includes(word) ||
+      VALID_INSTITUTIONAL_DERIVATION.test(word)
+    ) {
+      continue;
+    }
+
+    const matches = INSTITUTIONAL_CORRECTION_TERMS.map((term) => ({
+      term,
+      score: calculateSimilarity(word, term),
+      minScore: term.length <= 6 ? 0.8 : 0.63,
+    }))
+      .filter((match) => match.term !== word && match.score >= match.minScore)
+      .sort((left, right) => right.score - left.score);
+    const closest = matches[0];
+    if (
+      !closest ||
+      (matches[1] && closest.score - matches[1].score < 0.08)
+    ) {
+      continue;
+    }
+
+    if (!bestMatch || closest.score > bestMatch.score) {
+      bestMatch = {
+        original: word,
+        suggestion: closest.term,
+        score: closest.score,
+      };
+    }
+  }
+
+  return bestMatch
+    ? {
+        original: bestMatch.original,
+        suggestion: bestMatch.suggestion,
+      }
+    : null;
 }
 
 /**

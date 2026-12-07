@@ -11,6 +11,17 @@ function getEnvVar(key: string, required = true): string {
   return value || "";
 }
 
+function getPositiveIntegerEnvVar(key: string, fallback: number): number {
+  const value = process.env[key];
+  if (!value) return fallback;
+
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new Error(`${key} must be a positive integer`);
+  }
+  return parsed;
+}
+
 export const config = {
   // Ollama AI Configuration
   ollama: {
@@ -60,6 +71,10 @@ export const config = {
     maxApiResults: 50,
     cacheEnabled: true,
     cacheTTLSeconds: 3600, // 1 hora
+    chatResponseCacheTTLSeconds: getPositiveIntegerEnvVar(
+      "CHAT_RESPONSE_CACHE_TTL_SECONDS",
+      12 * 60 * 60,
+    ),
   },
 
   // PEP (Perfil de Programa) Configuration

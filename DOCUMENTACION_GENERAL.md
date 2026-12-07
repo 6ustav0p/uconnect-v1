@@ -3,7 +3,7 @@
 ## 1. Resumen
 UConnect (v1) es un backend para un chatbot universitario orientado a estudiantes y aspirantes de la **Universidad de Córdoba**. El sistema busca responder preguntas frecuentes, orientar procesos de admisión y apoyar consultas académicas (por ejemplo, pensum/materias) combinando: una base de preguntas frecuentes (FAQ), recuperación de información desde documentos institucionales (RAG) y datos académicos estructurados.
 
-El proyecto está construido con **Node.js + TypeScript**, expone una **API REST** (Express) para consumo desde un frontend, persiste sesiones e interacciones en **MongoDB**, e integra **OpenAI** (Vector Store) y **Ollama** (opcional) como motores de IA.
+El backend productivo está construido con **Node.js + TypeScript** y expone una API REST con **Express**. Usa **MongoDB** para métricas agregadas, feedback, perfiles PEP y caché; las sesiones conversacionales son efímeras en memoria. Integra **OpenAI Agent + Vector Store** para RAG y **S3 + AWS Textract** para extraer texto de PEP y PDFs administrativos antes de indexarlos como Markdown. El CLI basado en Ollama se conserva aislado bajo `src/legacy-cli/` y no forma parte del flujo HTTP productivo.
 
 ---
 
@@ -51,7 +51,7 @@ Diseñar e implementar un sistema conversacional que brinde **orientación acad�
 - Integrar un mecanismo de respuesta por **FAQ** para preguntas frecuentes.
 - Integrar un mecanismo de respuesta por **RAG** (búsqueda en Vector Store) para preguntas que requieran evidencia documental.
 - Resolver consultas de **pensum/materias** usando datos locales estructurados y restringiendo el modelo a generación de texto basado en esos datos.
-- Persistir historial y metadatos de conversación en MongoDB.
+- Mantener el contexto de conversación solo en memoria durante la sesión activa y guardar métricas agregadas y feedback en MongoDB.
 - Proveer endpoints administrativos para gestión de base de conocimiento (FAQ KB y documentos).
 - Proteger endpoints administrativos mediante autenticación (por defecto con Firebase Admin).
 
@@ -59,7 +59,7 @@ Diseñar e implementar un sistema conversacional que brinde **orientación acad�
 
 ## 6. Alcance
 ### 6.1 Alcance funcional (incluye)
-- Chat con sesiones e historial.
+- Chat con contexto efímero por sesión; no se restaura historial conversacional desde MongoDB.
 - Enrutamiento de respuesta:
   - FAQ (conjunto curado/cached).
   - RAG con OpenAI Vector Store para documentos.
@@ -67,7 +67,7 @@ Diseñar e implementar un sistema conversacional que brinde **orientación acad�
 - Administración de conocimiento:
   - CRUD de FAQ KB (crear/editar/desactivar entradas).
   - Subida/listado/eliminación de documentos para el Vector Store.
-- Gestión de perfiles PEP (Perfil de Programa) desde texto plano y soporte para carga masiva (S3/Textract) a través de endpoints admin.
+- Gestión de perfiles PEP (Perfil de Programa) desde texto plano y carga masiva (S3/Textract); los PDFs administrativos también pasan por OCR antes de cargarse al Vector Store.
 
 ### 6.2 Fuera de alcance (no incluye)
 - Sustituir canales oficiales de la Universidad (la herramienta es de apoyo).
@@ -105,14 +105,15 @@ Diseñar e implementar un sistema conversacional que brinde **orientación acad�
 - RF-CH-04: El sistema debe validar que `message` sea string no vacío; si no, responder `400` con código `INVALID_REQUEST`.
 - RF-CH-05: El sistema debe rechazar mensajes que excedan 1000 caracteres; si excede, responder `400` con código `MESSAGE_TOO_LONG`.
 - RF-CH-06: El sistema debe aceptar `sessionId` y/o `userId` opcionales; si no existen, debe generar identificadores.
-- RF-CH-07: El sistema debe persistir el mensaje del usuario y la respuesta del asistente en el historial de la sesión (MongoDB).
+- RF-CH-07: El sistema debe mantener mensajes solo en memoria durante la sesión activa, sin persistir el historial conversacional en MongoDB.
 - RF-CH-08: El sistema debe priorizar respuestas desde **FAQ** cuando exista coincidencia (ruta de respuesta por FAQ).
 - RF-CH-09: Si no hay coincidencia FAQ, el sistema debe obtener respuesta vía **RAG/Documentos** (ruta de respuesta por GPT Agent).
-- RF-CH-10: El sistema debe permitir consultar el historial de una sesión con un límite configurable (`GET /api/chat/:sessionId/history?limit=N`).
+- RF-CH-10: El sistema debe permitir consultar el historial efímero de una sesión activa (`GET /api/chat/:sessionId/history?limit=N`); no debe restaurarse tras reiniciar el proceso o vencer la sesión.
 - RF-CH-11: Si una sesión no existe o no tiene mensajes, el sistema debe responder `404` con código `SESSION_NOT_FOUND`.
-- RF-CH-12: El sistema debe exponer una acción para finalizar sesión (`DELETE /api/chat/:sessionId`).
-- RF-CH-13: El sistema debe permitir registrar feedback del usuario sobre una sesi??n de chat (`POST /api/chat/:sessionId/feedback`).
-- RF-CH-14: El feedback debe aceptar score, helpful/resolved, categor??a y comentario opcional para an??lisis posterior.
+- RF-CH-12: El sistema debe liberar la sesión y su contexto en memoria (`DELETE /api/chat/session/:sessionId`); se conserva `DELETE /api/chat/:sessionId` como alias compatible.
+- RF-CH-13: El sistema debe aceptar feedback puntual (`thumbs_up`/`thumbs_down`) con `messageId`, `sessionId`, consulta, respuesta y comentario opcional (`POST /api/chat/feedback`).
+- RF-CH-14: La calificación general de experiencia debe aceptar valores enteros de 1 a 5 solo después de al menos tres intercambios efectivos.
+- RF-CH-15: El agente debe calcular el ponderado Saber 11 con la tool `calcular_puntaje_ponderado`, los pesos verificados por programa/periodo y comparar con referencias disponibles por sede/jornada.
 
 **FAQ (público)**
 - RF-FAQ-01: El sistema debe listar preguntas por categorías/tier (featured/faq/archive) (`GET /api/faq/questions`).
@@ -158,8 +159,8 @@ Diseñar e implementar un sistema conversacional que brinde **orientación acad�
 
 **Admin — Documentos del Vector Store**
 - RF-ADM-VS-01: El sistema debe listar archivos del vector store (incluye estado/atributos) (`GET /api/admin/vector-store/vector-files`).
-- RF-ADM-VS-02: El sistema debe listar archivos disponibles en el proveedor (`GET /api/admin/vector-store/files`).
-- RF-ADM-VS-03: El sistema debe permitir subir un archivo y esperar su procesamiento (`POST /api/admin/vector-store/files`, multipart, campo `file`).
+- RF-ADM-VS-02: El sistema debe listar archivos disponibles en el proveedor con paginación por cursor (`GET /api/admin/vector-store/files?limit=20&after=<cursor>`), retornando `hasMore` y `nextCursor` para recorrer archivos antiguos sin perder acceso a ellos.
+- RF-ADM-VS-03: El sistema debe permitir subir un archivo y esperar su procesamiento (`POST /api/admin/vector-store/files`, multipart, campo `file`). Si es PDF, debe extraer su texto con AWS Textract, convertirlo a Markdown y cargar ese contenido al Vector Store.
 - RF-ADM-VS-04: El sistema debe permitir asociar un atributo opcional `kind` al subir el archivo.
 - RF-ADM-VS-05: El sistema debe permitir eliminar un archivo por `fileId` (`DELETE /api/admin/vector-store/files/:fileId`).
 
@@ -171,10 +172,10 @@ Diseñar e implementar un sistema conversacional que brinde **orientación acad�
 - RB-02: Búsqueda FAQ: `q` requerido y longitud máxima 200.
 - RB-03: Subida de archivos (admin): límite de tamaño de archivo 10 MB por request.
 - RB-04: Enrutamiento del chat: prioridad a FAQ; si no hay match, usar RAG.
-- RB-05: Persistencia: todo mensaje (usuario/asistente) debe registrarse con su `sessionId`.
+- RB-05: Privacidad: los mensajes se mantienen en memoria y no se escriben en la colección MongoDB `chats`.
 - RB-06: Protección anti-abuso: `POST /api/chat` y `POST /api/gpt/chat` deben estar limitados a 30 solicitudes por minuto por origen (rate limit).
 - RB-07: Límite de payload: JSON público hasta 10kb; JSON admin hasta 500kb; JSON admin de FAQ KB hasta 200kb.
-- RB-08: Retención de historial: los chats se eliminan automáticamente por TTL 24h después de `metadata.lastActivity` (retención corta por diseño).
+- RB-08: Retención de contexto: la sesión efímera vence tras 30 minutos de inactividad y conserva como máximo 100 mensajes en memoria; el endpoint DELETE la libera inmediatamente.
 - RB-09: Selección de FAQ KB: el runtime debe usar el archivo más reciente del vector store con `attributes.kind='faq_kb'` y `status='completed'` (o permitir override con `FAQ_KB_VECTOR_STORE_FILE_ID`).
 - RB-10: Cargas masivas PEP: solo los ítems mapeados a `programaId` pasan a `queued` y se procesan; el procesamiento es asíncrono y su estado se consulta por `uploadId`.
 
@@ -185,7 +186,7 @@ Diseñar e implementar un sistema conversacional que brinde **orientación acad�
 - RNF-04: Observabilidad mínima: logs y endpoint de salud (/api/health).
 - RNF-05: Configuración por variables de entorno, sin secretos en el repositorio.
 - RNF-06: Mantenibilidad: modularidad por servicios, repositorios y utilidades.
-- RNF-07: Retención/privacidad: minimizar persistencia de chats (TTL 24h) y evitar almacenar información sensible innecesaria.
+- RNF-07: Retención/privacidad: no persistir historial conversacional; limitar el contexto efímero a 30 minutos de inactividad y evitar almacenar información sensible innecesaria.
 - RNF-08: Resiliencia: si el FAQ KB falla en refrescar y existe snapshot previo, debe mantenerse servicio con datos cacheados (best-effort).
 - RNF-09: Operabilidad: el servicio debe ser ejecutable en contenedor con healthcheck HTTP y configuración sin intervención manual.
 
@@ -210,11 +211,11 @@ Diseñar e implementar un sistema conversacional que brinde **orientación acad�
 | CU-15 | Estudiante/Aspirante | Enviar mensaje directo al GPT Agent (sin FAQ) | `POST /api/gpt/chat` |
 | CU-16 | Administrador | Consultar FAQ KB admin (opcional force refresh) | `GET /api/admin/faq-kb?forceRefresh=1` |
 | CU-17 | Administrador | Listar “vector-files” (status/attributes/errores) | `GET /api/admin/vector-store/vector-files` |
-| CU-18 | Estudiante/Aspirante | Finalizar sesión (cierre lógico) | `DELETE /api/chat/:sessionId` |
+| CU-18 | Estudiante/Aspirante | Finalizar y liberar una sesión efímera | `DELETE /api/chat/session/:sessionId` |
 
 #### CU-01 — Iniciar sesión de chat
 - **Actor**: Estudiante/Aspirante (a través del frontend).
-- **Precondiciones**: API disponible; base de datos accesible para crear/recuperar sesión.
+- **Precondiciones**: API disponible; la sesión se crea en memoria y sus métricas se registran en MongoDB.
 - **Flujo principal**:
   1. El frontend solicita `POST /api/chat/session`.
   2. El backend genera `sessionId` y `userId`.
@@ -295,12 +296,13 @@ Diseñar e implementar un sistema conversacional que brinde **orientación acad�
 
 #### CU-09 — Administrar documentos del vector store
 - **Actor**: Administrador.
-- **Precondiciones**: autenticación admin válida; OpenAI configurado.
+- **Precondiciones**: autenticación admin válida y OpenAI configurado; AWS S3/Textract debe estar configurado al subir PDFs.
 - **Flujo principal**:
-  1. Listar documentos existentes (`GET /api/admin/vector-store/files`).
+  1. Listar documentos existentes (`GET /api/admin/vector-store/files`) y cargar páginas posteriores con `after` hasta llegar a los más antiguos.
   2. Subir documento (`POST /api/admin/vector-store/files`, multipart `file`).
-  3. El sistema espera a que el documento quede procesado y disponible para búsqueda.
-  4. Eliminar documento cuando sea necesario (`DELETE /api/admin/vector-store/files/:fileId`).
+  3. Si el documento es PDF, el sistema lo procesa temporalmente en S3 con Textract, genera un Markdown legible y carga ese Markdown al Vector Store; los demás formatos compatibles se cargan directamente.
+  4. El sistema espera a que el documento quede procesado y disponible para búsqueda.
+  5. Eliminar documento cuando sea necesario (`DELETE /api/admin/vector-store/files/:fileId`).
 
 #### CU-10 — Administrar PEP (crear/actualizar/eliminar)
 - **Actor**: Administrador.
@@ -336,7 +338,7 @@ Diseñar e implementar un sistema conversacional que brinde **orientación acad�
 - **Precondiciones**: MongoDB disponible.
 - **Flujo principal**:
   1. Consumir `GET /api/stats`.
-  2. El backend calcula agregados (chats, mensajes, tokens y métricas de caché).
+  2. El backend calcula agregados (sesiones, intercambios, tokens y métricas de caché).
 - **Excepciones**:
   - Fallo interno → `500 (INTERNAL_ERROR)`.
 
@@ -386,7 +388,7 @@ Diseñar e implementar un sistema conversacional que brinde **orientación acad�
   1. Consumir `DELETE /api/chat/:sessionId`.
   2. El backend retorna confirmación.
 - **Notas**:
-  - Es un cierre lógico; el historial se elimina por TTL (24h) o por limpieza manual.
+  - El contexto en memoria se elimina inmediatamente; las métricas agregadas y el feedback se conservan.
 
 ---
 
@@ -410,32 +412,39 @@ UConnect combina tres estrategias para responder:
 ### 10.1 Componentes principales
 - **Frontend** (repositorio independiente): consume la API del backend.
 - **Backend API (Express)**: orquestación de chat, FAQ, RAG, admin.
-- **MongoDB**: persistencia de chats, mensajes, PEP, y metadatos.
-- **OpenAI**: LLM + Vector Store (RAG).
-- **Ollama (opcional)**: modelo local para generación contextual (modo chatbot local/CLI).
-- **AWS S3 + Textract**: soporte de carga/lectura de documentos PEP (modo admin).
+- **MongoDB**: métricas agregadas, feedback, PEP y caché; no persiste el historial del chat.
+- **Memoria del proceso**: contexto efímero de sesiones, limitado a 100 mensajes y 30 minutos de inactividad.
+- **Caché MongoDB**: respuestas GPT sin dependencia de historial, con TTL configurable e invalidación al cambiar documentos.
+- **OpenAI Agent + Vector Store**: búsqueda documental RAG y generación de respuestas.
+- **AWS S3 + Textract**: extracción OCR de PEP y PDFs administrativos; el texto se normaliza a Markdown antes de indexarse en el Vector Store.
 - **Firebase Admin (por defecto)**: autenticación/autorización en rutas admin.
 - **Servidor MCP (opcional)**: expone herramientas de consulta de datos académicos (facultades, programas y pensum) para clientes compatibles con Model Context Protocol.
+- **CLI legado (opcional)**: `src/legacy-cli/` contiene el modo Ollama local y la antigua ingesta PEP; no es usado por Express.
 
 ### 10.2 Diagrama (alto nivel)
 ```mermaid
 flowchart LR
   FE[Frontend] -->|HTTP| API[UConnect API (Express)]
 
-  API -->|persistencia| MONGO[(MongoDB)]
+  API -->|métricas, feedback, PEP| MONGO[(MongoDB)]
+  API -->|contexto efímero| MEM[(Memoria del proceso)]
 
   API -->|FAQ match / KB| FAQ[FAQ Service]
+  API -->|respuestas sin contexto previo| CACHE[(MongoDB cache)]
   API -->|RAG search| VS[OpenAI Vector Store]
-  API -->|respuesta| LLM[OpenAI Agent/LLM]
+  API -->|respuesta| LLM[OpenAI Agent]
 
   API -->|pensum/materias| JSON[(Datos académicos JSON local)]
 
   API -->|admin auth| FB[Firebase Admin]
-  API -->|PEP uploads| S3[(S3)]
-  API -->|OCR/Extracción| TX[AWS Textract]
+  API -->|PDF PEP / PDF admin temporal| S3[(AWS S3)]
+  API -->|extracción OCR| TX[AWS Textract]
+  TX -->|texto limpio + Markdown PEP/PDF admin| VS
+  TX -->|rawText + estado de sync| MONGO
 
-  CLI[CLI/Dev Chatbot] -->|usa| OLLAMA[Ollama (opcional)]
-  CLI -->|persistencia| MONGO
+  subgraph legacy[CLI legado, fuera del backend productivo]
+    CLI[Chatbot / ingesta CLI] --> OLLAMA[Ollama]
+  end
 ```
 
 ### 10.3 Interfaces y contratos (API REST)
@@ -462,13 +471,16 @@ flowchart LR
 - `GET /api/health`: salud del servicio + dependencias principales.
 - `GET /api/stats`: estadísticas agregadas.
 - `POST /api/chat/session`: crea sesión y devuelve `suggestedQuestions`.
-- `POST /api/chat`: chat unificado (FAQ → GPT Agent).
-- `GET /api/chat/:sessionId/history?limit=N`: historial.
-- `DELETE /api/chat/:sessionId`: cierre lógico.
+- `POST /api/chat`: FAQ → caché para consultas sin historial → datos locales o GPT/RAG.
+- `POST /api/chat/feedback`: feedback puntual por mensaje o calificación general (mínimo tres intercambios).
+- `GET /api/health`: comprueba MongoDB y configuración local de OpenAI; no hace llamadas externas a OpenAI.
+- `GET /api/chat/:sessionId/history?limit=N`: historial efímero disponible en el proceso actual.
+- `DELETE /api/chat/session/:sessionId`: libera la sesión; `DELETE /api/chat/:sessionId` se mantiene como alias.
 - `GET /api/faq/questions?includeArchive=1|0`: listar preguntas.
 - `GET /api/faq/search?q=...&limit=N`: búsqueda.
 - `GET /api/faq/:questionId`: respuesta por id.
 - `POST /api/gpt/chat`: GPT Agent directo (sin FAQ).
+- Tool `calcular_puntaje_ponderado`: cálculo determinista por programa/periodo y comparación con referencias 2026-1 aplicables a 2027-1.
 - `GET /api/gpt/health`: disponibilidad del proveedor.
 - `GET /api/admin/metrics`: resumen de uso + feedback.
 - `GET /api/admin/metrics/usage?days=N`: m??tricas de uso.
@@ -503,6 +515,8 @@ flowchart LR
 {
   "sessionId": "uuid",
   "userId": "uuid",
+  "messageId": "uuid",
+  "shouldPromptRating": false,
   "response": {
     "message": "...",
     "sources": ["FAQ"],
@@ -518,6 +532,8 @@ flowchart LR
 {
   "sessionId": "uuid",
   "userId": "uuid",
+  "messageId": "uuid",
+  "shouldPromptRating": false,
   "response": {
     "message": "...",
     "sources": ["documento.pdf"],
@@ -527,27 +543,50 @@ flowchart LR
 }
 ```
 
+**Feedback puntual**
+```json
+// POST /api/chat/feedback
+{
+  "sessionId": "uuid",
+  "messageId": "uuid",
+  "type": "thumbs_down",
+  "query": "¿Qué requisitos debo cumplir?",
+  "response": "Respuesta de CORI",
+  "comment": "Me faltó conocer la fuente"
+}
+```
+La calificación general usa `type: "rating"` y `rating: 1..5`; solo se acepta tras tres intercambios efectivos. El contexto permanece en memoria y se libera con `DELETE /api/chat/session/:sessionId`.
+
+**Cálculo Saber 11**
+- La tool `calcular_puntaje_ponderado` aplica `(sum(puntaje_area * peso_porcentual) / 100) * 5`.
+- Pesos por programa y periodo: `src/data/admission-scoring.ts`, según la matriz facilitada.
+- Referencias por programa, sede y jornada: puntajes 2026-1 aplicables a 2027-1; si no existe referencia reciente, no se infiere.
+
 **Subida de archivo al Vector Store (admin)**
 - `POST /api/admin/vector-store/files` (multipart)
   - Campo: `file`
   - `kind` opcional (query o body) para clasificar (por ejemplo: `faq_kb`).
+  - Los PDF se convierten con S3/Textract a Markdown OCR antes de indexarse; requiere AWS S3/Textract configurado.
 
 ### 10.4 Modelo de datos (MongoDB)
 #### 10.4.1 Colecciones principales
-- `chats`:
-  - `sessionId` (único), `userId` (index, sparse), `messages[]` embebidos.
-  - `metadata` con contadores y `lastActivity`.
+- `chats` (legado):
+  - Puede contener registros históricos previos; la API ya no escribe ni recupera mensajes de esta colección.
+- `chat_session_metrics`:
+  - Métricas agregadas por sesión, intercambios, tiempos, tokens y feedback.
+- `chat_feedback`:
+  - Feedback y calificaciones; el feedback puntual puede referenciar `messageId`, consulta y respuesta.
 - `cache`:
   - `key` (único), `type`, `data`, `expiresAt` (TTL), `hitCount`.
 - `pep_profiles`:
-  - `programaId` (único), `programaNombreNormalized` (index) y campos del perfil.
+  - `programaId` (único), `programaNombreNormalized` (index), `rawText`, `vectorStoreFileId` y `syncedToVectorStore`.
 - `pep_uploads`:
   - `uploadId` (único), `status` y `items[]` con estado por archivo.
 - `faqs` (opcional/legacy): FAQs en Mongo (usadas por scripts), distintas al FAQ KB del vector store.
 
 #### 10.4.2 Índices y TTL relevantes
-- TTL `chats`: eliminación automática 24h después de la última actividad (`metadata.lastActivity`).
 - TTL `cache`: eliminación al alcanzar `expiresAt`.
+- Sesiones activas: memoria del proceso, máximo 100 mensajes y expiración tras 30 minutos de inactividad.
 
 #### 10.4.3 Diagrama (simplificado)
 ```mermaid
@@ -608,22 +647,34 @@ sequenceDiagram
   participant U as Usuario
   participant API as API /api/chat
   participant FAQ as FAQ Service (KB)
+  participant CACHE as Cache MongoDB
   participant GPT as GPT Agent
-  participant DB as MongoDB
+  participant MEM as Memoria del proceso
+  participant DB as MongoDB (métricas/feedback)
 
   U->>API: POST /api/chat {message, sessionId?}
-  API->>DB: getOrCreateChat(sessionId)
+  API->>MEM: getOrCreateSession(sessionId)
+  API->>MEM: getHistory(limit=50)
   API->>FAQ: match(message)
   alt Match FAQ
-    API->>DB: addMessage(user)
-    API->>DB: addMessage(assistant, sources=[FAQ])
+    API->>MEM: addMessage(user + assistant)
+    API->>DB: trackConversationTurn()
     API-->>U: respuesta (sources=[FAQ])
   else No match
-    API->>DB: getHistory(limit=10)
-    API->>GPT: processQuery(message, history)
-    API->>DB: addMessage(user)
-    API->>DB: addMessage(assistant, sources=documents[].filename)
-    API-->>U: respuesta (sources=documents)
+    opt Primera pregunta de la sesión
+      API->>CACHE: getCached(normalizedMessage)
+    end
+    alt Cache hit
+      CACHE-->>API: respuesta guardada (antes de vencer)
+    else Cache miss o consulta con historial
+      API->>GPT: processQuery(message, history)
+      opt Primera pregunta de la sesión
+        API->>CACHE: setCache(response, TTL configurable)
+      end
+    end
+    API->>MEM: addMessage(user + assistant)
+    API->>DB: trackConversationTurn()
+    API-->>U: respuesta
   end
 ```
 
@@ -652,6 +703,7 @@ sequenceDiagram
   participant S3 as AWS S3
   participant TX as AWS Textract
   participant DB as MongoDB
+  participant VS as OpenAI Vector Store
 
   A->>API: init (files[])
   API-->>A: uploadId + presigned uploadUrl por archivo
@@ -664,6 +716,8 @@ sequenceDiagram
     API->>TX: getTextFromJob
     API->>S3: putTextObject(text)
     API->>DB: upsert pep_profile (rawText)
+    API->>VS: reemplazar PEP Markdown (atributos kind/program/faculty/academic_level)
+    API->>DB: guardar vectorStoreFileId + syncedToVectorStore
   end
   A->>API: GET status (poll)
   API-->>A: estados por item
@@ -710,8 +764,9 @@ stateDiagram-v2
 - `src/config/`: configuración y prompts (admisión, prompts IA).
 - `src/utils/`: utilidades (logger, normalización de texto, helpers del parser PEP).
 - `src/mcp/`: servidor MCP (herramientas de consulta de datos académicos).
-- `src/chatbot.ts`: orquestador principal (modo CLI/uso interno).
-- `src/index.ts`: CLI de prueba.
+- `src/legacy-cli/chatbot.ts`, `src/legacy-cli/index.ts`: chatbot de consola basado en Ollama; fuera del backend productivo.
+- `src/legacy-cli/services/ollama.service.ts`: integración de Ollama exclusiva del CLI legado.
+- `src/legacy-cli/peps/ingest.ts`: antigua ingesta PEP por CLI (no sincroniza el Vector Store).
 - `scripts/`: scripts auxiliares (por ejemplo, conversión de pensum a texto).
 - `Dockerfile`, `docker-compose.yml`, `README_DOCKER.md`: operación y despliegue.
 
@@ -720,7 +775,7 @@ stateDiagram-v2
 ## 11. Entregables esperados
 - Backend API funcional con endpoints de chat, FAQ, salud y administración.
 - Base de conocimiento (FAQ + documentos) actualizable por administrador.
-- Persistencia de sesiones e historial en MongoDB.
+- Contexto conversacional efímero en memoria y métricas/feedback agregados en MongoDB.
 - Despliegue dockerizado (docker-compose) para ejecución reproducible.
 
 ---
@@ -732,24 +787,26 @@ El backend carga variables desde `.env` (ver `.env.example`). Variables clave:
 **Servidor**
 - `NODE_ENV` (default: `development`).
 - `PORT` (default: `3000`).
-- `CORS_ORIGIN` (default: `*` si no se define).
+- `CORS_ORIGIN` (en desarrollo default `*`; en producción, si no se define, CORS queda deshabilitado).
 
 **MongoDB**
 - `MONGODB_URI` (requerida para iniciar el API).
 
-**Ollama (opcional)**
+**CLI legado Ollama (opcional; no requerido por Express)**
 - `OLLAMA_HOST`.
 - `OLLAMA_MODEL`.
 
 **OpenAI / Vector Store (RAG + FAQ KB)**
 - `OPENAI_API_KEY`.
 - `OPENAI_VECTOR_STORE_ID`.
+- `CHAT_RESPONSE_CACHE_TTL_SECONDS` (TTL de respuestas GPT; default: `43200`, 12 horas).
 - `FAQ_KB_VECTOR_STORE_FILE_ID` (opcional; fija el archivo del KB en vez de usar el más reciente por `attributes.kind`).
 
-**AWS S3 / Textract (PEP uploads)**
+**AWS S3 / Textract (PEP y PDF administrativos)**
 - `AWS_REGION`.
 - `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` (opcional).
 - `TEXTRACT_S3_BUCKET`, `TEXTRACT_S3_PREFIX`.
+- Para cargas PDF administrativas, la identidad de AWS también necesita permisos para subir y eliminar objetos temporales en el bucket y ejecutar `textract:StartDocumentTextDetection` y `textract:GetDocumentTextDetection`.
 
 **Auth admin (Firebase Admin)**
 - `ADMIN_AUTH_MODE=firebase|none`.
@@ -761,15 +818,16 @@ El backend carga variables desde `.env` (ver `.env.example`). Variables clave:
 - `ADMISION_PUNTAJES_URL`.
 
 ### 12.2 Comandos de desarrollo
-- `npm run api`: levanta la API (TypeScript) en modo dev.
+- `npm run dev` o `npm run api`: levanta la API Express (TypeScript) en modo dev.
 - `npm run build`: compila a `dist/`.
-- `npm run api:start`: levanta la API compilada.
-- `npm run dev`: CLI (modo desarrollo) del orquestador.
+- `npm start` o `npm run api:start`: levanta la API compilada.
+- `npm run legacy-cli:dev`: CLI legado basado en Ollama (desarrollo).
+- `npm run legacy-cli`: ejecuta el CLI legado compilado.
 - `npm run mcp:dev`: levanta el servidor MCP en dev.
 - `npm run mcp`: levanta el servidor MCP compilado.
 - `npm run faqs:seed`: carga FAQs “legacy” en Mongo.
 - `npm run faqs:upload-kb`: sube el FAQ KB al vector store (kind=`faq_kb`).
-- `npm run peps:ingest`: ingesta perfiles PEP desde el directorio configurado.
+- `npm run peps:ingest`: ejecuta la ingesta PEP legado desde el directorio configurado; no reemplaza la ingesta productiva S3/Textract.
 
 ### 12.3 Docker / despliegue
 - `Dockerfile`: build multi-stage (Node 20), ejecuta `npm run api:start` y define `HEALTHCHECK` a `/api/health`.
@@ -795,7 +853,7 @@ El backend carga variables desde `.env` (ver `.env.example`). Variables clave:
 - Límites de body JSON para reducir superficie de ataque.
 
 ### 13.3 Privacidad, retención y minimización
-- Los chats tienen TTL de 24h desde la última actividad (retención corta).
+- El historial conversacional no se persiste; se libera al invocar `DELETE /api/chat/session/:sessionId` o tras 30 minutos de inactividad.
 - PEP y uploads (metadatos) se conservan en Mongo hasta eliminación explícita.
 - Documentos en OpenAI Vector Store y archivos en S3 deben tratarse como datos institucionales; evitar PII o información sensible.
 

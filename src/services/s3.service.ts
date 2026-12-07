@@ -1,4 +1,9 @@
-import { S3Client, PutObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
+import {
+  DeleteObjectCommand,
+  HeadObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { config } from "../config";
 import { logger } from "../utils";
@@ -54,6 +59,30 @@ export class S3Service {
 
     await this.client.send(command);
     logger.info("Texto guardado en S3", { s3Key });
+  }
+
+  async putBufferObject(
+    s3Key: string,
+    body: Buffer,
+    contentType: string,
+  ): Promise<void> {
+    const command = new PutObjectCommand({
+      Bucket: this.getBucket(),
+      Key: s3Key,
+      ContentType: contentType,
+      Body: body,
+    });
+
+    await this.client.send(command);
+  }
+
+  async deleteObject(s3Key: string): Promise<void> {
+    const command = new DeleteObjectCommand({
+      Bucket: this.getBucket(),
+      Key: s3Key,
+    });
+
+    await this.client.send(command);
   }
 
   async waitForObject(

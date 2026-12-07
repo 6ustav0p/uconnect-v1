@@ -3,8 +3,14 @@ import { PepUpload, IPepUploadItem } from "../models";
 import { s3Service } from "./s3.service";
 import { textractService } from "./textract.service";
 import { pepRepository } from "./pep.repository";
+import { chatRepository } from "./chat.repository";
 import { localDataService } from "./local-data.service";
-import { logger } from "../utils";
+import { gptVectorStoreService } from "./gpt-vector-store.service";
+import {
+  cleanExtractedDocumentText,
+  logger,
+  normalizeText,
+} from "../utils";
 
 export interface PepUploadInitFile {
   fileName: string;
@@ -24,15 +30,76 @@ export interface PepUploadMapping {
 }
 
 export class PepUploadService {
+  async recoverInterruptedUploads(): Promise<number> {
+    const uploads = await PepUpload.find({
+      $or: [{ status: "processing" }, { "items.status": "processing" }],
+    });
+    const recoveryMessage =
+      "Proceso interrumpido por reinicio del servidor; vuelve a intentar la carga.";
+    let recoveredItems = 0;
+
+    for (const upload of uploads) {
+      for (const item of upload.items) {
+        if (item.status === "processing" || item.status === "queued") {
+          item.status = "failed";
+          item.error = recoveryMessage;
+          recoveredItems += 1;
+        }
+      }
+      upload.status = "failed";
+      await upload.save();
+    }
+
+    if (uploads.length > 0) {
+      logger.warn("Uploads PEP interrumpidos marcados como fallidos", {
+        uploads: uploads.length,
+        items: recoveredItems,
+      });
+    }
+
+    return recoveredItems;
+  }
+
   private sanitizeFileName(fileName: string): string {
     return fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
   }
 
   private getProgramName(programaId: string): string | null {
-    const program = localDataService
-      .getProgramas()
-      .find((p) => p.prog_id === programaId);
+    const program = localDataService.getProgramaById(programaId);
     return program ? program.prog_nombre : null;
+  }
+
+  private slugify(value: string): string {
+    return normalizeText(value)
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/(^-|-$)/g, "");
+  }
+
+  private getAcademicLevel(programaNombre: string): "pregrado" | "posgrado" {
+    return /maestr|doctorado|especializaci[oó]n|especialidad|posgrado|postgrado/i.test(
+      programaNombre,
+    )
+      ? "posgrado"
+      : "pregrado";
+  }
+
+  private buildPepMarkdown(
+    programaNombre: string,
+    facultadNombre: string,
+    academicLevel: "pregrado" | "posgrado",
+    text: string,
+  ): string {
+    return [
+      "# Proyecto Educativo de Programa (PEP)",
+      "",
+      `Programa: ${programaNombre}`,
+      `Facultad: ${facultadNombre}`,
+      `Nivel: ${academicLevel}`,
+      "Documento: Proyecto Educativo de Programa (PEP)",
+      "",
+      text,
+      "",
+    ].join("\n");
   }
 
   async initUpload(
@@ -131,18 +198,24 @@ export class PepUploadService {
           throw new Error("programaId no asignado");
         }
 
-        const programaNombre = item.programaNombre || this.getProgramName(item.programaId);
-        if (!programaNombre) {
+        const programa = localDataService.getProgramaById(item.programaId);
+        const programaNombre =
+          item.programaNombre || programa?.prog_nombre || null;
+        if (!programaNombre || !programa) {
           throw new Error(`programaId inválido: ${item.programaId}`);
         }
 
+        const facultadNombre = programa.facultad_nombre;
+        const academicLevel = this.getAcademicLevel(programaNombre);
         item.programaNombre = programaNombre;
         item.status = "processing";
         await upload.save();
 
         await s3Service.waitForObject(item.s3Key);
-        const { jobId, text } = await textractService.extractTextFromS3(item.s3Key);
+        const { jobId, text: extractedText } =
+          await textractService.extractTextFromS3(item.s3Key);
         item.textractJobId = jobId;
+        const text = cleanExtractedDocumentText(extractedText);
 
         if (!text || text.trim().length < 50) {
           throw new Error("Texto extraído vacío o muy corto");
@@ -152,13 +225,67 @@ export class PepUploadService {
         await s3Service.putTextObject(textKey, text);
         item.textS3Key = textKey;
 
+        const previousPep = await pepRepository.findByProgramaId(item.programaId);
         await pepRepository.upsert({
           programaId: item.programaId,
           programaNombre,
           resumen: "",
           rawText: text,
           fuente: "Textract",
+          vectorStoreFileId: previousPep?.vectorStoreFileId ?? null,
+          syncedToVectorStore: false,
         });
+
+        if (previousPep?.vectorStoreFileId) {
+          await gptVectorStoreService.deleteFile(previousPep.vectorStoreFileId);
+        }
+
+        await pepRepository.upsert({
+          programaId: item.programaId,
+          programaNombre,
+          resumen: "",
+          rawText: text,
+          fuente: "Textract",
+          vectorStoreFileId: null,
+          syncedToVectorStore: false,
+        });
+
+        const markdown = this.buildPepMarkdown(
+          programaNombre,
+          facultadNombre,
+          academicLevel,
+          text,
+        );
+        const file = await gptVectorStoreService.uploadAndPoll(
+          Buffer.from(markdown, "utf-8"),
+          `${this.slugify(programaNombre)}-pep.md`,
+          {
+            attributes: {
+              kind: "pep",
+              program: this.slugify(programaNombre),
+              faculty: this.slugify(facultadNombre),
+              academic_level: academicLevel,
+            },
+          },
+        );
+
+        await pepRepository.upsert({
+          programaId: item.programaId,
+          programaNombre,
+          resumen: "",
+          rawText: text,
+          fuente: "Textract",
+          vectorStoreFileId: file.id,
+          syncedToVectorStore: true,
+        });
+        try {
+          await chatRepository.invalidateCache();
+        } catch (error) {
+          logger.warn("No se pudo invalidar la caché tras sincronizar el PEP", {
+            programaId: item.programaId,
+            error: (error as Error).message,
+          });
+        }
 
         item.status = "done";
         item.error = undefined;

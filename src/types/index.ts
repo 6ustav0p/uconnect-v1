@@ -159,6 +159,8 @@ export interface PepProfile {
   requisitosIngreso?: string;
   requisitosGrado?: string;
   fuente?: string;
+  vectorStoreFileId?: string | null;
+  syncedToVectorStore?: boolean;
   actualizadoEn?: Date;
 }
 
