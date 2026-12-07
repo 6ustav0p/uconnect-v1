@@ -98,14 +98,14 @@ export function isGeneralAdmissionRequirementsQuery(
 export function isAcademicOfferingQuery(message: string): boolean {
   const normalizedMessage = normalizeText(message);
   const programTerm =
-    "(?:programas?|carreras?|pos(?:t)?grados?|maestrias?|doctorados?|especializaciones?)";
+    "(?:programas?|carreras?|pregrados?|pos(?:t)?grados?|maestrias?|doctorados?|especializaciones?)";
 
   return (
-    /\boferta(?:\s+academica)?\b|\blistado\s+de\b|\blista\s+de\b|\blistar\b|\benumerar\b/.test(
+    /\boferta\s+academica\b/.test(normalizedMessage) ||
+    (/\boferta\b|\blistado\s+de\b|\blista\s+de\b|\blistar\b|\benumerar\b/.test(
       normalizedMessage,
     ) &&
-    new RegExp(`\\b${programTerm}\\b`).test(normalizedMessage)
-  ) ||
+      new RegExp(`\\b${programTerm}\\b`).test(normalizedMessage)) ||
     new RegExp(
       `\\b(?:que|cuales)\\s+(?:(?:son|hay)\\s+)?(?:los|las)?\\s*${programTerm}\\b`,
     ).test(normalizedMessage) ||
@@ -114,7 +114,8 @@ export function isAcademicOfferingQuery(message: string): boolean {
     ).test(normalizedMessage) ||
     /\bque\s+(?:puedo\s+)?estudiar\b|\b(?:opciones|alternativas)\s+(?:de\s+)?(?:estudio|programas?)\b/.test(
       normalizedMessage,
-    );
+    )
+  );
 }
 
 export function isAcademicCalendarQuery(message: string): boolean {
