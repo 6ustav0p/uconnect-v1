@@ -4,7 +4,10 @@ const {
   findLikelyInstitutionalCorrection,
   findProgramsByInterestKeywords,
 } = require("../dist/utils/text.utils");
-const { isAcademicCalendarQuery } = require("../dist/utils/admission-intent.utils");
+const {
+  isAcademicCalendarQuery,
+  isAcademicOfferingQuery,
+} = require("../dist/utils/admission-intent.utils");
 const { GptAgentService } = require("../dist/services/gpt-agent.service");
 const {
   admissionReferenceScoresTool,
@@ -209,6 +212,107 @@ async function main() {
     assert.match(searchCalls[0].query, /primer listado/i);
     assert.match(searchCalls[0].query, /primer llamado/i);
     assert.ok(calendarResult.response.includes("calendario-academico-2027.pdf"));
+
+    // 7c. Oferta académica nueva (pregrado con viñetas + posgrados excluyendo pensum_data)
+    assert.equal(
+      isAcademicOfferingQuery("¿Cuál es la oferta académica de pregrado?"),
+      true,
+    );
+    assert.equal(
+      isAcademicOfferingQuery("¿Cuál es la oferta académica de posgrados?"),
+      true,
+    );
+    const bulletOfferingMarkdown = [
+      "# OFERTA ACADÉMICA OFICIAL DE PREGRADO 2027-1",
+      "* **Carrera / Programa:** Tecnología en Gestión de Seguridad y Salud en el Trabajo | **Sede:** Sahagún | **Facultad:** Ciencias de la Salud | **Jornada:** Diurna | **Modalidad:** Presencial | **Cupos Regulares:** 40",
+      "* **Carrera / Programa:** Programa Tecnológico en Música del Caribe | **Sede:** Sahagún | **Facultad:** Educación | **Jornada:** Diurna | **Modalidad:** Presencial | **Cupos Regulares:** 30",
+      "* **Carrera / Programa:** Medicina | **Sede:** Montería | **Facultad:** Ciencias de la Salud | **Jornada:** Diurna | **Modalidad:** Presencial | **Cupos Regulares:** 40",
+    ].join("\n");
+    const offeringAgent = new GptAgentService();
+    let lastPosgradoFilters = null;
+    offeringAgent.client = {
+      embeddings: {
+        create: async () => {
+          throw new Error("offline mock");
+        },
+      },
+      vectorStores: {
+        search: async (_vsId, params) => {
+          if (/pos(?:t)?grad/i.test(params.query)) {
+            lastPosgradoFilters = params.filters;
+            return {
+              data: [
+                {
+                  file_id: "file-pos-oferta",
+                  filename: "oferta-postgrados-20271.ocr.md",
+                  score: 0.91,
+                  content: [{ text: "ACUERDO N°441 Maestría en Salud Pública" }],
+                },
+              ],
+            };
+          }
+          return {
+            data: [
+              {
+                file_id: "file-pre-oferta",
+                filename:
+                  "oferta_acad_mica_pregrado_unic_rdoba_2027_1_fuente_principal (2).md",
+                score: 0.95,
+                content: [{ text: bulletOfferingMarkdown }],
+              },
+            ],
+          };
+        },
+        files: {
+          content: async (_vsId, fileId) => ({
+            data: [
+              {
+                text:
+                  fileId === "file-pos-oferta"
+                    ? "ACUERDO N°441 Maestría en Salud Pública\nEspecialización en Auditoría de la Calidad en Salud"
+                    : bulletOfferingMarkdown,
+              },
+            ],
+          }),
+        },
+      },
+    };
+    const sahagunOffering = await offeringAgent.processQuery(
+      "¿Qué programas hay en Sahagún?",
+    );
+    assert.match(
+      sahagunOffering.response,
+      /Tecnología en Gestión de Seguridad y Salud en el Trabajo/i,
+    );
+    assert.match(
+      sahagunOffering.response,
+      /Programa Tecnológico en Música del Caribe/i,
+    );
+    assert.equal(
+      sahagunOffering.documents[0].filename,
+      "oferta_acad_mica_pregrado_unic_rdoba_2027_1_fuente_principal (2).md",
+    );
+
+    const pregradoCatalogLive = await offeringAgent.processQuery(
+      "¿Cuál es la oferta académica de pregrado?",
+    );
+    assert.match(pregradoCatalogLive.response, /3 programas de pregrado/i);
+    assert.match(
+      pregradoCatalogLive.response,
+      /Programa Tecnológico en Música del Caribe/i,
+    );
+    assert.equal(
+      pregradoCatalogLive.documents[0].filename,
+      "oferta_acad_mica_pregrado_unic_rdoba_2027_1_fuente_principal (2).md",
+    );
+
+    await offeringAgent.processQuery(
+      "¿Cuál es la oferta académica de posgrados?",
+    );
+    assert.ok(
+      JSON.stringify(lastPosgradoFilters || {}).includes('"value":"pensum_data"'),
+      "La búsqueda de posgrados debe excluir kind=pensum_data",
+    );
   } finally {
     agentsSdk.Runner.prototype.run = originalRun;
   }

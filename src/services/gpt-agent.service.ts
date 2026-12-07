@@ -215,7 +215,7 @@ function findUnrecognizedCampus(
 }
 
 const INSTITUTIONAL_CONTEXT_PATTERN =
-  /\b(?:universidad|unicordoba|cordoba|admis\w*|inscrip\w*|matricul\w*|pregrado|posgrado|postgrado|maestrias?|doctorados?|especializacion(?:es)?|programas?|carreras?|materias?|asignaturas?|pensum|malla|semestres?|creditos?|cupos?|sedes?|campus|facultades?|acuerdos?|resoluciones?|calendarios?|horarios?|jornadas?|diurn[oa]|nocturn[oa]|sabad[oa]s?|virtual(?:es)?|distancia|puntajes?|icfes|saber\s*11|simulador|requisitos?|documentos?|papeles|certificados?|diploma|becas?|gratuidad|exoneraci\w*|descuentos?|pin|pagos?|costos?|valor|estudiantes?|aspirantes?|pep|bienestar|biblioteca|homolog\w*|traslad\w*|transferenc\w*|gradu\w*|practicas?|pasantia|ingles|idioma|estudiar)\b/;
+  /\b(?:universidad|unicordoba|cordoba|admis\w*|inscrip\w*|matricul\w*|pregrados?|posgrados?|postgrados?|maestrias?|doctorados?|especializacion(?:es)?|oferta|programas?|carreras?|materias?|asignaturas?|pensum|malla|semestres?|creditos?|cupos?|sedes?|campus|facultades?|acuerdos?|resoluciones?|calendarios?|horarios?|jornadas?|diurn[oa]|nocturn[oa]|sabad[oa]s?|virtual(?:es)?|distancia|puntajes?|icfes|saber\s*11|simulador|requisitos?|documentos?|papeles|certificados?|diploma|becas?|gratuidad|exoneraci\w*|descuentos?|pin|pagos?|costos?|valor|estudiantes?|aspirantes?|pep|bienestar|biblioteca|homolog\w*|traslad\w*|transferenc\w*|gradu\w*|practicas?|pasantia|ingles|idioma|estudiar)\b/;
 
 function hasInstitutionalQueryContext(
   message: string,
@@ -227,7 +227,8 @@ function hasInstitutionalQueryContext(
     Boolean(localData.findProgramInQuery(message)) ||
     hasSpecialAdmissionIntent(message) ||
     isStudentProcedureQuery(message) ||
-    isAcademicCalendarQuery(message)
+    isAcademicCalendarQuery(message) ||
+    isAcademicOfferingQuery(message)
   ) {
     return true;
   }
@@ -1075,91 +1076,240 @@ Tu objetivo es acompañar al estudiante con cercanía, respuestas completas e in
     return null;
   }
 
+  private parseUndergraduateOfferingEntries(text: string): Array<{
+    name: string;
+    campus: string;
+    modality: string;
+    schedule: string;
+    seats: string;
+  }> {
+    const entries: Array<{
+      name: string;
+      campus: string;
+      modality: string;
+      schedule: string;
+      seats: string;
+    }> = [];
+    const lines = text.split(/\r?\n/);
+
+    // Formato nuevo (viñetas estructuradas: "* **Carrera / Programa:** ... | **Sede:** ...")
+    for (const line of lines) {
+      if (!/^\s*[-*]\s+/.test(line) || !/carrera\s*\/\s*programa/i.test(line)) {
+        continue;
+      }
+      const fields = new Map<string, string>();
+      for (const segment of line.replace(/^\s*[-*]\s+/, "").split("|")) {
+        const match = segment.match(/\*\*([^*]+?):?\*\*:?\s*(.+)$/);
+        if (!match) continue;
+        fields.set(normalizeText(match[1].replace(/:$/, "")), match[2].trim());
+      }
+      const name = fields.get("carrera / programa") || fields.get("programa");
+      const campus = fields.get("sede");
+      if (!name || !campus) continue;
+
+      entries.push({
+        name,
+        campus,
+        modality: fields.get("modalidad") || "Presencial",
+        schedule: fields.get("jornada") || "No especificada",
+        seats:
+          fields.get("cupos regulares")?.match(/\d+/)?.[0] ||
+          fields.get("cupos")?.match(/\d+/)?.[0] ||
+          "",
+      });
+    }
+
+    if (entries.length > 0) return entries;
+
+    // Formato anterior (tablas Markdown por sede: "en la sede de X se ofertan")
+    let currentCampus: string | null = null;
+    for (const line of lines) {
+      const cleanedHeading = normalizeText(line.replace(/[*_`]/g, ""));
+      const campusHeading = cleanedHeading.match(
+        /en la sede de ([a-z\s]+?) se ofertan/,
+      );
+      if (campusHeading) {
+        currentCampus = campusHeading[1].trim();
+        continue;
+      }
+      if (/^##\s/.test(line)) {
+        currentCampus = null;
+        continue;
+      }
+      if (!currentCampus || !/^\s*\|\s*\*\*/.test(line)) continue;
+
+      const cells = line
+        .split("|")
+        .map((cell) => cell.trim())
+        .filter(Boolean);
+      if (cells.length < 6) continue;
+
+      const name = cells[0].replace(/^\*\*|\*\*$/g, "");
+      const seats = cells[5].match(/\d+/)?.[0] || "";
+      if (!name || !seats) continue;
+
+      entries.push({
+        name,
+        campus: currentCampus,
+        modality: cells[3],
+        schedule: cells[4],
+        seats,
+      });
+    }
+
+    return entries;
+  }
+
+  private async retrieveFullOfferingDocument(
+    level: "pregrado" | "posgrado",
+  ): Promise<{
+    fileId: string;
+    filename: string;
+    score: number;
+    text: string;
+  } | null> {
+    if (!this.config.vectorStoreId) return null;
+    try {
+      const search = await this.client.vectorStores.search(
+        this.config.vectorStoreId,
+        {
+          query:
+            level === "posgrado"
+              ? "Oferta Académica de Posgrado Acuerdo 441 maestrías especializaciones doctorados 2027-1"
+              : "Oferta Académica Oficial de Pregrado carreras programas sedes cupos regulares jornada modalidad 2027-1",
+          max_num_results: 15,
+          filters: {
+            type: "and",
+            filters: [
+              { type: "ne", key: "kind", value: "pensum_data" },
+              { type: "ne", key: "kind", value: "faq_kb" },
+              {
+                type: "or",
+                filters: [
+                  { type: "eq", key: "academic_level", value: level },
+                  { type: "eq", key: "academic_level", value: "general" },
+                ],
+              },
+            ],
+          },
+        },
+      );
+      const filenamePattern =
+        level === "posgrado"
+          ? /oferta[_\s-]*(?:de[_\s-]*)?pos(?:t)?grad/
+          : /oferta[_\s-]*acad/;
+      const matched = search.data
+        .filter((document) =>
+          filenamePattern.test(normalizeText(document.filename || "")),
+        )
+        .sort((left, right) => right.score - left.score)[0];
+      if (!matched) return null;
+
+      let fullText = "";
+      if (this.client.vectorStores?.files?.content) {
+        try {
+          const content = await this.client.vectorStores.files.content(
+            this.config.vectorStoreId,
+            matched.file_id,
+          );
+          fullText = content.data.map((item) => item.text || "").join("\n");
+        } catch (error) {
+          logger.warn(
+            "GPT Agent: No se pudo descargar el contenido completo de la oferta; usando fragmentos recuperados",
+            {
+              fileId: matched.file_id,
+              error: (error as Error).message,
+            },
+          );
+        }
+      }
+
+      if (!fullText.trim()) {
+        fullText = search.data
+          .filter((item) => item.file_id === matched.file_id)
+          .map((item) =>
+            (item.content || []).map((part) => part.text || "").join("\n"),
+          )
+          .join("\n");
+      }
+
+      if (!fullText.trim()) return null;
+
+      return {
+        fileId: matched.file_id,
+        filename: matched.filename || `oferta_${level}.md`,
+        score: matched.score,
+        text: fullText,
+      };
+    } catch (error) {
+      logger.warn(
+        "GPT Agent: No se pudo consultar la oferta académica en el Vector Store",
+        { level, error: (error as Error).message },
+      );
+      return null;
+    }
+  }
+
+  private async searchUndergraduateOfferingCatalog(): Promise<GptQueryResult | null> {
+    const offeringDoc = await this.retrieveFullOfferingDocument("pregrado");
+    if (!offeringDoc) return null;
+
+    const entries = this.parseUndergraduateOfferingEntries(offeringDoc.text);
+    if (entries.length === 0) return null;
+
+    const campusesByProgram = new Map<string, Set<string>>();
+    for (const entry of entries) {
+      const cleanName = entry.name.replace(/\s*\(Grupo[^)]*\)\s*/gi, "").trim();
+      if (!campusesByProgram.has(cleanName)) {
+        campusesByProgram.set(cleanName, new Set());
+      }
+      campusesByProgram.get(cleanName)!.add(entry.campus);
+    }
+
+    const programList = [...campusesByProgram.entries()].map(
+      ([name, campuses], index) =>
+        `${index + 1}. **${name}** (${[...campuses].join(", ")})`,
+    );
+
+    return {
+      response: `Para el período 2027-I, la Universidad de Córdoba oferta **${programList.length} programas de pregrado** según la fuente oficial vigente:\n\n${programList.join("\n")}\n\nFuente: [Acuerdo 046 de 2026 — Oferta Académica 2027-1](${ACADEMIC_OFFERING_2027_URL}). Si te interesa alguno, dime cuál o pregunta por una sede específica (Montería, Berástegui, Sahagún, Lorica o Montelíbano) para ver jornadas, cupos y pensum.`,
+      documents: [
+        {
+          id: offeringDoc.fileId,
+          filename: offeringDoc.filename,
+          score: offeringDoc.score,
+        },
+      ],
+    };
+  }
+
   private async searchUndergraduateCampusOffering(
     campus: string,
   ): Promise<GptQueryResult | null> {
-    const search = await this.client.vectorStores.search(
-      this.config.vectorStoreId,
-      {
-        query: `Sede ${campus} se ofertan programas académicos cupos regulares modalidad jornada 2027-I`,
-        max_num_results: 20,
-      },
-    );
+    const offeringDoc = await this.retrieveFullOfferingDocument("pregrado");
+    if (!offeringDoc) return null;
+
     const normalizedCampus = normalizeText(campus);
-    const offerDocuments = search.data
-      .filter((document) =>
-        /oferta[_\s-]*acad/.test(normalizeText(document.filename || "")),
-      )
-      .sort((left, right) => right.score - left.score);
+    const programs = this.parseUndergraduateOfferingEntries(
+      offeringDoc.text,
+    ).filter((entry) => normalizeText(entry.campus) === normalizedCampus);
+    if (programs.length === 0) return null;
 
-    for (const document of offerDocuments) {
-      const text = (document.content || [])
-        .map((part) => part.text || "")
-        .join("\n");
-      const lines = text.split(/\r?\n/);
-      const sectionStart = lines.findIndex((line) =>
-        normalizeText(line.replace(/[*_`]/g, "")).includes(
-          `en la sede de ${normalizedCampus} se ofertan`,
-        ),
-      );
-      if (sectionStart < 0) continue;
-
-      const sectionLines: string[] = [];
-      for (const line of lines.slice(sectionStart + 1)) {
-        if (/^##\s/.test(line)) break;
-        sectionLines.push(line);
-      }
-
-      const programs = sectionLines
-        .filter((line) => /^\s*\|\s*\*\*/.test(line))
-        .map((line) => {
-          const cells = line
-            .split("|")
-            .map((cell) => cell.trim())
-            .filter(Boolean);
-          if (cells.length < 6) return null;
-
-          const program = cells[0].replace(/^\*\*|\*\*$/g, "");
-          const seats = cells[5].match(/\d+/)?.[0];
-          if (!program || !seats) return null;
-
-          return {
-            name: program,
-            modality: cells[3],
-            schedule: cells[4],
-            seats,
-          };
-        })
-        .filter(
-          (
-            program,
-          ): program is {
-            name: string;
-            modality: string;
-            schedule: string;
-            seats: string;
-          } => program !== null,
-        );
-      if (programs.length === 0) continue;
-
-      return {
-        response: `Para el período 2027-I, en la sede de **${campus}** se ofertan **${programs.length} programas de pregrado**:\n\n${programs
-          .map(
-            (program, index) =>
-              `${index + 1}. **${program.name}** — ${program.modality}, jornada ${program.schedule}; ${program.seats} cupos regulares.`,
-          )
-          .join("\n")}\n\nFuente: [Oferta Académica de Pregrado 2027-I](${ACADEMIC_OFFERING_2027_URL}).`,
-        documents: [
-          {
-            id: document.file_id,
-            filename: document.filename,
-            score: document.score,
-          },
-        ],
-      };
-    }
-
-    return null;
+    return {
+      response: `Para el período 2027-I, en la sede de **${campus}** se ofertan **${programs.length} programas de pregrado**:\n\n${programs
+        .map(
+          (program, index) =>
+            `${index + 1}. **${program.name}** — ${program.modality}, jornada ${program.schedule}${program.seats ? `; ${program.seats} cupos regulares` : ""}.`,
+        )
+        .join("\n")}\n\nFuente: [Oferta Académica de Pregrado 2027-I](${ACADEMIC_OFFERING_2027_URL}).`,
+      documents: [
+        {
+          id: offeringDoc.fileId,
+          filename: offeringDoc.filename,
+          score: offeringDoc.score,
+        },
+      ],
+    };
   }
 
   private buildVocationalGuidanceResponse(
@@ -1449,6 +1599,10 @@ Tu objetivo es acompañar al estudiante con cercanía, respuestas completas e in
           isCatalogFollowup;
 
         if (isUndergraduateCatalogRequest) {
+          const vectorOfferingResponse =
+            await this.searchUndergraduateOfferingCatalog();
+          if (vectorOfferingResponse) return vectorOfferingResponse;
+
           const response = buildUndergraduateCatalogResponse();
           if (response) {
             return {
@@ -1828,6 +1982,11 @@ Tu objetivo es acompañar al estudiante con cercanía, respuestas completas e in
                           ]
                         : []),
                       { type: "ne" as const, key: "kind", value: "faq_kb" },
+                      {
+                        type: "ne" as const,
+                        key: "kind",
+                        value: "pensum_data",
+                      },
                     ]),
                 {
                   type: "or" as const,
@@ -2069,12 +2228,37 @@ Tu objetivo es acompañar al estudiante con cercanía, respuestas completas e in
           return await this.processGeneralQuery(message, history);
         }
 
-        // Extraer contenido de los documentos
-        const relevantDocs = filteredResults
-          .map((result, index) => {
-            return `DOCUMENTO ${index + 1}: ${result.filename}\nContenido: ${result.content?.[0]?.text || "Sin contenido disponible"}\nRelevancia: ${result.score.toFixed(4)}`;
-          })
-          .join("\n\n");
+        // Extraer contenido de los documentos. Si preguntan por oferta de
+        // posgrados, inyectar el documento completo más reciente de oferta de
+        // posgrados para no perder programas por fragmentación.
+        let fullPostgraduateOfferingDoc: {
+          fileId: string;
+          filename: string;
+          score: number;
+          text: string;
+        } | null = null;
+        if (mentionsPostgrado && isAcademicOfferingIntent) {
+          fullPostgraduateOfferingDoc =
+            await this.retrieveFullOfferingDocument("posgrado");
+        }
+        const docsForPrompt = fullPostgraduateOfferingDoc
+          ? [
+              `DOCUMENTO 1: ${fullPostgraduateOfferingDoc.filename}\nContenido:\n${fullPostgraduateOfferingDoc.text}\nRelevancia: ${fullPostgraduateOfferingDoc.score.toFixed(4)}`,
+              ...filteredResults
+                .filter(
+                  (result) =>
+                    result.file_id !== fullPostgraduateOfferingDoc!.fileId,
+                )
+                .map(
+                  (result, index) =>
+                    `DOCUMENTO ${index + 2}: ${result.filename}\nContenido: ${result.content?.[0]?.text || "Sin contenido disponible"}\nRelevancia: ${result.score.toFixed(4)}`,
+                ),
+            ]
+          : filteredResults.map(
+              (result, index) =>
+                `DOCUMENTO ${index + 1}: ${result.filename}\nContenido: ${result.content?.[0]?.text || "Sin contenido disponible"}\nRelevancia: ${result.score.toFixed(4)}`,
+            );
+        const relevantDocs = docsForPrompt.join("\n\n");
 
         // Crear prompt con contexto
         const sessionMemory = buildSessionMemory(history, message);
