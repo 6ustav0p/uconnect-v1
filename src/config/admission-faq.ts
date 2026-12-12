@@ -169,6 +169,28 @@ export function ensureMandatoryAcademicLinks(
     links.push(`[${offeringLabel}](${offeringUrl})`);
   }
 
+  const normalizedResponse = normalizeText(response);
+  const isRegistrationProcessTopic =
+    /\b(inscrib\w*|inscripcion(?:es)?|preinscripcion(?:es)?|postul\w*|pin|derechos?\s+de\s+inscripcion)\b/.test(
+      normalizedQuery,
+    ) ||
+    /\b(inscrib\w*|inscripcion(?:es)?|preinscripcion(?:es)?|derechos?\s+de\s+inscripcion)\b/.test(
+      normalizedResponse,
+    );
+  const mentionsWebOrPortalProcess =
+    /\b(pagina|portal|sitio\s+web|web|plataforma|formulario|en\s+linea|virtual)\b/.test(
+      normalizedResponse,
+    );
+  if (
+    isRegistrationProcessTopic &&
+    mentionsWebOrPortalProcess &&
+    !response.includes(ADMISSIONS_REGISTRATION_URL)
+  ) {
+    links.push(
+      `[Admisiones y registro - Universidad de Córdoba](${ADMISSIONS_REGISTRATION_URL})`,
+    );
+  }
+
   if (
     (mentionsAdmissionsOffice || statesMissingInformation) &&
     !answer.includes(OFFICIAL_ADMISSIONS_EMAIL)
