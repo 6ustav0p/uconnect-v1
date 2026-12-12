@@ -105,8 +105,9 @@ export const config = {
   },
 
   // Temporary decoupled Usability Survey (ISO/IEC 25010)
+  // Activo por defecto en fase de pruebas; definir ENABLE_USABILITY_SURVEY=false para desactivar.
   usability: {
-    enabled: getBooleanEnvVar("ENABLE_USABILITY_SURVEY", false),
+    enabled: getBooleanEnvVar("ENABLE_USABILITY_SURVEY", true),
   },
 
   // Environment
