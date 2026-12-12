@@ -22,6 +22,12 @@ function getPositiveIntegerEnvVar(key: string, fallback: number): number {
   return parsed;
 }
 
+function getBooleanEnvVar(key: string, fallback: boolean): boolean {
+  const value = process.env[key];
+  if (value === undefined || value.trim() === "") return fallback;
+  return ["true", "1", "yes", "on"].includes(value.trim().toLowerCase());
+}
+
 export const config = {
   // Ollama AI Configuration
   ollama: {
@@ -96,6 +102,11 @@ export const config = {
   openai: {
     apiKey: getEnvVar("OPENAI_API_KEY", false),
     vectorStoreId: getEnvVar("OPENAI_VECTOR_STORE_ID", false),
+  },
+
+  // Temporary decoupled Usability Survey (ISO/IEC 25010)
+  usability: {
+    enabled: getBooleanEnvVar("ENABLE_USABILITY_SURVEY", false),
   },
 
   // Environment

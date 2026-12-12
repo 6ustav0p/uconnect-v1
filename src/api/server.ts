@@ -59,6 +59,7 @@ import {
   getRegistrationSupportAnswer,
 } from "../config/admission-faq";
 import { createAdminAuthMiddleware } from "./admin-auth";
+import { createUsabilityRouter } from "./usability.routes";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -1364,6 +1365,13 @@ app.get("/api/gpt/health", async (_req: Request, res: Response) => {
     });
   }
 });
+
+// ============================================
+// EVALUACIÓN DE USABILIDAD TEMPORAL (ISO/IEC 25010)
+// ============================================
+if (config.usability.enabled) {
+  app.use("/api/usability", createUsabilityRouter());
+}
 
 // ============================================
 // ADMIN - PEP (Perfil de Programa)
