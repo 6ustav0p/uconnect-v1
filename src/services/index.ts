@@ -49,3 +49,18 @@ export {
   type FaqKbEntryCreateInput,
   type FaqKbEntryUpdateInput,
 } from "./faq-kb.admin.service";
+
+export {
+  usabilitySurveyService,
+  UsabilitySurveyService,
+  computeUsabilityMetrics,
+  calculateUsabilityIndex,
+  interpretUsabilityScore,
+  USABILITY_DIMENSIONS,
+  type UsabilitySurveyInput,
+  type UsabilitySurveyRecord,
+  type UsabilityMetricsFilters,
+  type UsabilityMetricsReport,
+  type UsabilityDimensionMetric,
+  type UsabilityInterpretation,
+} from "./usability-survey.service";

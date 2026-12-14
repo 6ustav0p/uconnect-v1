@@ -18,3 +18,14 @@ export { PepProfile } from "./pep.model";
 export type { IPepProfile } from "./pep.model";
 export { PepUpload } from "./pep-upload.model";
 export type { IPepUpload, IPepUploadItem } from "./pep-upload.model";
+
+export {
+  UsabilitySurvey,
+  USABILITY_CAMPUSES,
+  USABILITY_USER_PROFILES,
+} from "./usability-survey.model";
+export type {
+  IUsabilitySurvey,
+  UsabilityCampus,
+  UsabilityUserProfile,
+} from "./usability-survey.model";
